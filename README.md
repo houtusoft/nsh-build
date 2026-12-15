@@ -1,6 +1,18 @@
 # nsh_build
 
-从 luoluoqixi/lonanote 的移动端工具迁入。使用 Rust nightly，安装官方 NSH CLI 后，在此仓库运行 `cargo install --locked --path .`。远端发布后可以用 `cargo install --locked --git "$NSH_BUILD_GIT" nsh_build`。命令从当前目录向上查找 nsh.json，传入 `nsh_build --project-root DIR …` 可指定应用。
+从 luoluoqixi/lonanote 的移动端工具迁入。命令从当前目录向上查找 `nsh.json`，传入 `nsh_build --project-root DIR …` 可指定应用。
+
+## 安装与更新
+
+安装 Rust nightly 和官方 NSH CLI 后，可在任意目录运行以下命令。GitHub 默认分支有新提交时，重新执行同一条命令即可更新。
+
+~~~sh
+cargo +nightly install --locked --git https://github.com/luoluoqixi/nsh_build.git
+~~~
+
+需要固定版本时，在命令末尾追加 `--rev <提交哈希>`。
+
+## 命令与平台
 
 `nsh_build dev` 在本机转发 `nsh run`。`run` 是 dev 的别名。桌面 build 与 package 都运行 `nsh package --target <平台>`。支持 macos、windows、linux 及 mac、win 简写，实际打包能力取决于宿主。例子为 `nsh_build package linux -- --format deb`。移动端使用下方独立工程。
 
@@ -8,7 +20,7 @@
 
 ## 开始开发
 
-在仓库根目录执行以下命令。已有原生工程时无需运行初始化。
+在包含 `nsh.json` 的应用根目录执行以下命令。已有原生工程时无需运行初始化。
 
 ~~~bash
 nsh_build doctor
