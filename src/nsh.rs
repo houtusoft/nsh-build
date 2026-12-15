@@ -410,9 +410,11 @@ pub(crate) fn compile(root: &Path, options: &Native) -> Result<()> {
         .prefix(".nsh-stage-")
         .tempdir_in(output_dir)?;
     let stage = scratch.path();
+    println!("› NSH · 编译 Rust 入口并准备资源");
     prepare(root, options, &runner, &stage.join("assets/nsh"))?;
     let mut libs = vec![];
     for arch in &options.arch {
+        println!("› Cargo · 编译 {} 库 ({arch})", options.platform.name());
         let mut cargo = Command::new("cargo");
         cargo
             .current_dir(&runner)

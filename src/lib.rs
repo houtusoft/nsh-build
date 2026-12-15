@@ -4,6 +4,7 @@ mod artifacts;
 mod devices;
 mod ios;
 mod nsh;
+mod progress;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use std::{
     fs,
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -50,35 +52,90 @@ fn nsh_version() -> Result<String> {
 fn platform_lock(root: &Path, platform: Platform) -> Result<fs::File> {
     let dir = root.join(".nsh/mobile").join(platform.name());
     fs::create_dir_all(&dir)?;
-    nsh::exclusive(&dir.join("cli.lock"))
-}
-
-pub fn dev(root: &Path, platform: Platform) -> Result<()> {
-    let devices = match platform {
-        Platform::Ios => ios::list()?,
-        Platform::Android => android::list()?,
-    };
-    let device = devices::choose(
-        &devices,
-        &mut std::io::stdin().lock(),
-        &mut std::io::stdout().lock(),
-    )?;
-    let _lock = platform_lock(root, platform)?;
-    println!(
-        "正在为 {} 构建 Debug，首次编译 Rust 依赖可能需要几分钟。",
-        device.label
-    );
-    match platform {
-        Platform::Ios => ios::dev(root, device),
-        Platform::Android => android::dev(root, device),
+    let path = dir.join("cli.lock");
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            progress::phase("等待同平台的其他构建结束", || {
+                file.lock()?;
+                Ok(file)
+            })
+        }
+        Err(err) => Err(err.into()),
     }
 }
 
+#[derive(Default, clap::Parser, Clone, Copy)]
+struct MobileOptions {
+    #[arg(long)]
+    verbose: bool,
+    #[arg(long)]
+    no_logs: bool,
+    #[arg(long)]
+    no_install: bool,
+}
+
+pub fn dev(root: &Path, platform: Platform) -> Result<()> {
+    dev_with_options(root, platform, MobileOptions::default())
+}
+
+fn dev_with_options(root: &Path, platform: Platform, options: MobileOptions) -> Result<()> {
+    let device = pick(platform)?;
+    let lock = platform_lock(root, platform)?;
+    match platform {
+        Platform::Ios => ios::dev(root, &device, options, lock),
+        Platform::Android => android::dev(root, &device, options, lock),
+    }
+}
+
+fn pick(platform: Platform) -> Result<devices::Device> {
+    let list = match platform {
+        Platform::Ios => progress::phase("查找 iOS 设备和模拟器", ios::list)?,
+        Platform::Android => progress::phase("查找 Android 设备", android::list)?,
+    };
+    let selected = devices::select(&list)?;
+    println!("{} {}", console::style("✓").green(), selected.label);
+    Ok(selected.clone())
+}
+
 pub fn build(root: &Path, platform: Platform, package: bool) -> Result<()> {
+    build_with_options(
+        root,
+        platform,
+        package,
+        MobileOptions {
+            no_install: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn build_with_options(
+    root: &Path,
+    platform: Platform,
+    package: bool,
+    options: MobileOptions,
+) -> Result<()> {
+    let device = if !package
+        && !options.no_install
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+    {
+        println!("Release · 选定后将安装到此设备，可能更新同包名应用。仅编译请用 --no-install。");
+        Some(pick(platform)?)
+    } else {
+        None
+    };
     let _lock = platform_lock(root, platform)?;
     match platform {
-        Platform::Ios => ios::release(root, package),
-        Platform::Android => android::release(root, package),
+        Platform::Ios => ios::release(root, package, device.as_ref(), options.verbose),
+        Platform::Android => android::release(root, package, device.as_ref(), options.verbose),
     }
 }
 

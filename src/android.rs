@@ -1,7 +1,7 @@
 use crate::{
-    checked,
+    MobileOptions,
     devices::{self, Device},
-    nsh, one_file, output,
+    nsh, one_file, output, progress,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -64,35 +64,135 @@ fn apk(root: &Path, mode: &str) -> Result<(PathBuf, String)> {
     Ok((file, app_id.into()))
 }
 
-pub(crate) fn dev(root: &Path, device: &Device) -> Result<()> {
+fn install(device: &Device, file: &Path, id: &str, verbose: bool) -> Result<()> {
+    let mut install = adb();
+    install.args(["-s", &device.id, "install", "-r"]).arg(file);
+    progress::stream(&format!("安装 {id}"), install, verbose)
+}
+
+// 冷启动崩溃时进程可能已经消失。仅在能确认本次启动时间和应用 UID 时补取日志。
+fn startup_log(device: &Device, id: &str, since: &str) -> Option<String> {
+    let packages = output(adb().args([
+        "-s", &device.id, "shell", "cmd", "package", "list", "packages", "-U", id,
+    ]))
+    .ok()?;
+    let exact = format!("package:{id} uid:");
+    let uid = packages
+        .lines()
+        .find_map(|s| s.strip_prefix(&exact)?.parse::<u32>().ok())?;
+    let log = output(adb().args([
+        "-s",
+        &device.id,
+        "logcat",
+        "-d",
+        "-v",
+        "brief",
+        &format!("--uid={uid}"),
+        "-T",
+        since,
+        "nsh:I",
+        "AndroidRuntime:E",
+        "*:W",
+    ]))
+    .ok()?;
+    (!log.is_empty()).then_some(log)
+}
+
+pub(crate) fn dev(
+    root: &Path,
+    device: &Device,
+    options: MobileOptions,
+    lock: fs::File,
+) -> Result<()> {
     let target = || {
         let mut cmd = adb();
         cmd.args(["-s", &device.id]);
         cmd
     };
-    let abi = output(target().args(["shell", "getprop", "ro.product.cpu.abi"]))?;
+    let abi = progress::phase("读取设备架构", || {
+        output(target().args(["shell", "getprop", "ro.product.cpu.abi"]))
+    })?;
     nsh::abi(&abi)?;
-    checked(
-        gradle(root)?
-            .arg(":app:assembleDebug")
-            .arg(format!("-Pnsh.devAbi={abi}")),
+    let mut build = gradle(root)?;
+    build
+        .arg(":app:assembleDebug")
+        .arg(format!("-Pnsh.devAbi={abi}"));
+    progress::stream(
+        &format!("Gradle · 构建 Debug ({abi})"),
+        build,
+        options.verbose,
     )?;
     let (file, id) = apk(root, "debug")?;
-    checked(target().args(["install", "-r"]).arg(&file))?;
+    install(device, &file, &id, options.verbose)?;
     let component = format!("{id}/com.longbridge.nsh.AppActivity");
-    let result = output(target().args(["shell", "am", "start", "-W", "-S", "-n", &component]))?;
-    ensure!(
-        result.contains("Status: ok") && !result.contains("Error:"),
-        "启动失败\n{result}"
-    );
-    std::thread::sleep(Duration::from_millis(1500));
-    let pid =
-        output(target().args(["shell", "pidof", &id])).context("应用已退出，请检查 adb logcat")?;
+    // 使用设备时间回放本次冷启动的日志，避免清空设备上已有的日志。
+    let since = if options.no_logs {
+        None
+    } else {
+        output(target().args(["shell", "date", "+%s.%3N"]))
+            .ok()
+            .filter(|s| {
+                s.split_once('.').is_some_and(|(sec, ms)| {
+                    sec.parse::<u64>().is_ok() && ms.parse::<u32>().is_ok()
+                })
+            })
+    };
+    let launch = progress::phase("启动 Android 应用", || {
+        let result = output(target().args(["shell", "am", "start", "-W", "-S", "-n", &component]))?;
+        ensure!(
+            result.contains("Status: ok") && !result.contains("Error:"),
+            "启动失败\n{result}"
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        let pid = output(target().args(["shell", "pidof", &id]))
+            .context("应用已退出，请检查 adb logcat")?;
+        pid.parse::<u32>().context("无法识别 Android 应用 PID")
+    });
+    if launch.is_err()
+        && let Some(log) = since
+            .as_deref()
+            .and_then(|time| startup_log(device, &id, time))
+    {
+        eprintln!("{log}");
+    }
+    let pid = launch?;
     println!("已启动 {id} · PID {pid} · {}", device.label);
-    Ok(())
+    drop(lock);
+    if options.no_logs {
+        return Ok(());
+    }
+    let mut logs = target();
+    logs.args(["logcat", "-v", "brief"])
+        .arg(format!("--pid={pid}"));
+    if let Some(time) = since {
+        logs.args(["-T", &time]);
+    }
+    if !options.verbose {
+        logs.args(["nsh:I", "AndroidRuntime:E", "libc:F", "*:S"]);
+    }
+    println!("› 实时日志 · Ctrl+C 停止监听");
+    let mut child = logs.spawn().context("无法启动 adb logcat")?;
+    loop {
+        std::thread::sleep(Duration::from_millis(1200));
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "adb logcat 退出 ({status})");
+            return Ok(());
+        }
+        if !output(target().args(["shell", "pidof", &id])).is_ok_and(|s| s == pid.to_string()) {
+            let _ = child.kill();
+            child.wait()?;
+            println!("› 应用进程 {pid} 已结束或设备已断开");
+            return Ok(());
+        }
+    }
 }
 
-pub(crate) fn release(root: &Path, package: bool) -> Result<()> {
+pub(crate) fn release(
+    root: &Path,
+    package: bool,
+    device: Option<&Device>,
+    verbose: bool,
+) -> Result<()> {
     let local = env::var("NSH_ANDROID_KEYSTORE")
         .unwrap_or_default()
         .trim()
@@ -109,9 +209,20 @@ pub(crate) fn release(root: &Path, package: bool) -> Result<()> {
     if package {
         cmd.arg(":app:bundleRelease");
     }
-    checked(&mut cmd)?;
+    progress::stream(
+        if package {
+            "Gradle · 构建 Release APK 和 AAB"
+        } else {
+            "Gradle · 构建 Release APK"
+        },
+        cmd,
+        verbose,
+    )?;
     let (file, id) = apk(root, "release")?;
     println!("已构建 {id} · {}", file.display());
+    if let Some(device) = device {
+        install(device, &file, &id, verbose)?;
+    }
     if package {
         let outputs = root.join("platform/android/app/build/outputs");
         let bundle = one_file(&outputs.join("bundle/release"), "aab")?;
@@ -126,7 +237,9 @@ pub(crate) fn release(root: &Path, package: bool) -> Result<()> {
         fs::copy(&symbols, stage.path().join("native-debug-symbols.zip"))
             .with_context(|| format!("缺少原生符号 {}", symbols.display()))?;
         let jni = root.join("platform/android/app/build/generated/nsh/release/jniLibs");
-        crate::artifacts::android(&jni, stage.path(), &id)?;
+        progress::phase("校验 APK、AAB 和原生调试符号", || {
+            crate::artifacts::android(&jni, stage.path(), &id)
+        })?;
         crate::publish(stage.path(), &dest)?;
         println!("APK、AAB 和调试符号已导出至 {}", dest.display());
     }

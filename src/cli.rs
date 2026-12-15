@@ -20,12 +20,12 @@ struct TargetArgs {
 enum Action {
     /// 在空目录初始化移动端工程
     Init { platform: Platform },
-    /// 运行桌面应用或选择移动设备并启动 Debug
+    /// 运行桌面应用或选择移动设备启动 Debug 并跟随日志。移动端可加 --verbose、--no-logs
     #[command(alias = "run")]
     Dev(TargetArgs),
-    /// 构建 Release 应用
+    /// 构建 Release 应用。移动端在交互终端选择设备并安装，可加 --no-install、--verbose
     Build(TargetArgs),
-    /// 导出安装包和调试符号
+    /// 导出安装包和调试符号。移动端无需设备，可加 --verbose
     Package(TargetArgs),
     /// 检查指定平台或当前已接入的平台
     Doctor { target: Option<String> },
@@ -69,16 +69,42 @@ pub fn run() -> Result<ExitCode> {
                 rest = &rest[1..];
             } else if !explicit_forward && rest.first().is_some_and(|s| s == "--help" || s == "-h")
             {
+                if let Some(os) = mobile(target) {
+                    let (flag, help) = match verb {
+                        "dev" => (" [--no-logs]", "  --no-logs  启动后退出，不跟随应用日志"),
+                        "build" => (
+                            " [--no-install]",
+                            "  --no-install  仅构建 Release，不选设备和安装。非交互环境默认启用",
+                        ),
+                        _ => ("", "  导出 Release 安装包和调试符号，不选择设备"),
+                    };
+                    println!(
+                        "nsh_build {verb} {} [--verbose]{flag}\n  --verbose  显示完整构建输出\n{help}",
+                        os.name()
+                    );
+                    return Ok(ExitCode::SUCCESS);
+                }
                 println!("nsh_build {verb} [ios|android|macos|windows|linux] [-- NSH 参数]");
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(os) = mobile(target) {
-                ensure!(rest.is_empty(), "移动端不支持额外参数");
-                project::check(&root, os, &crate::nsh_version()?)?;
+                let opts = crate::MobileOptions::try_parse_from(
+                    std::iter::once(OsString::from(format!("nsh_build {verb} {}", os.name())))
+                        .chain(rest.iter().cloned()),
+                )?;
+                ensure!(!opts.no_logs || verb == "dev", "--no-logs 仅用于 dev");
+                ensure!(
+                    !opts.no_install || verb == "build",
+                    "--no-install 仅用于 build"
+                );
+                let info = project::check(&root, os, &crate::nsh_version()?)?;
+                if opts.verbose {
+                    println!("{info}");
+                }
                 if verb == "dev" {
-                    crate::dev(&root, os)?;
+                    crate::dev_with_options(&root, os, opts)?;
                 } else {
-                    crate::build(&root, os, verb == "package")?;
+                    crate::build_with_options(&root, os, verb == "package", opts)?;
                 }
             } else {
                 return desktop::run(&root, verb, target, rest);

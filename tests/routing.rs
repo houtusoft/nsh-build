@@ -40,6 +40,9 @@ fn reject_override() {
     for args in [
         "build --target linux",
         "dev ios --fps",
+        "dev android --no-install",
+        "build ios --no-logs",
+        "package android --no-install",
         "--project-root . dev",
         "native ios --protocol 2",
     ] {
@@ -165,4 +168,314 @@ fn no_platform_forwards_explicit_help() {
     let o = cli.args(["dev", "--", "--help"]).output().unwrap();
     assert_eq!(o.status.code(), Some(37), "{o:?}");
     assert_eq!(o.stdout, b"run --help ");
+}
+
+// 仅替换外部 SDK，实际运行 CLI、选择设备、读取产物并检查终端输出和退出状态。
+fn mobile_cli(verb: &str, os: &str, extra: &[&str], fail: bool) -> std::process::Output {
+    use std::{io::Write, process::Stdio};
+    let (t, mut cli) = fixture();
+    let root = t.path();
+    let init = Command::new(cli.get_program())
+        .current_dir(root)
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .args(["init", os])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let tool = |name: &str, source: &str| {
+        let path = root.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{source}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    if os == "ios" {
+        tool(
+            "xcrun",
+            r#"case "$*" in
+            'simctl list devices available --json') echo '{"devices":{}}';;
+            'xcdevice list --timeout 2') echo '[{"platform":"com.apple.platform.iphoneos","available":true,"simulator":false,"identifier":"A","name":"Phone"}]';;
+            'devicectl device install app '*) echo Installed;;
+            'devicectl device process launch '*--console*) echo 'Rust [ios]';;
+            'devicectl device process launch '*) echo Detached;;
+            *) exit 9;; esac"#,
+        );
+        tool(
+            "xcodebuild",
+            r#"case " $* " in *' -quiet '*) exit 0;; esac
+            echo '    export BUILD_PATH=ignored'
+            echo '    ONLY_ACTIVE_ARCH = YES'
+            echo '    Provisioning Profile: "Example"'
+            echo '                          (00000000-1111-2222-3333-444444444444)'
+            echo 'WriteAuxiliaryFile /sample/target/mobile/ios/Build/ignore.rsp'
+            echo 'Ld /sample/target/mobile/ios/Build/Example.app/Example normal'
+            echo '/sample/target/mobile/ios/Build/main.swift:1:2: warning: missing docs'
+            echo '   Compiling my_crate v1.0'
+            if [ "$FAIL" = 1 ]; then echo 'error[E0308]: mismatched types' >&2; exit 65; fi
+            echo '** BUILD SUCCEEDED **'"#,
+        );
+        tool(
+            "plutil",
+            r#"case "$*" in *-convert*) echo '{"method":"debugging"}';; *) echo org.example.app.nshdebug;; esac"#,
+        );
+        fs::create_dir_all(
+            root.join("target/mobile/ios/Build/Products/Release-iphoneos/Example.app"),
+        )
+        .unwrap();
+        fs::create_dir_all(
+            root.join("target/mobile/ios/Build/Products/Debug-iphoneos/Example.app"),
+        )
+        .unwrap();
+    } else {
+        cli.env_remove("ANDROID_HOME")
+            .env_remove("ANDROID_SDK_ROOT");
+        tool(
+            "adb",
+            r#"case "$*" in
+            'devices -l') echo 'A device model:Pixel';;
+            '-s A shell getprop '*) echo arm64-v8a;;
+            '-s A install -r '*) echo Success;;
+            '-s A shell am start '*) echo 'Status: ok';;
+            '-s A shell pidof org.example.app.nshdebug') if [ "$FAIL" = 1 ]; then exit 1; fi; echo 4321;;
+            '-s A shell cmd package list packages -U org.example.app.nshdebug') echo 'package:org.example.app.nshdebug.test uid:10005';echo 'package:org.example.app.nshdebug uid:10006';;
+            '-s A logcat '*--uid=10006*' -T 1797359525.582'*) echo 'panic in app startup';;
+            '-s A shell date '*) echo 1797359525.582;;
+            '-s A logcat '*--pid=4321*) echo 'Rust [android]';;
+            *) exit 9;; esac"#,
+        );
+        tool(
+            "platform/android/gradlew",
+            r#"echo '> Task :app:compileNsh'
+            if [ "$FAIL" = 1 ]; then case "$*" in *Release*) echo 'error[E0308]: mismatched types' >&2; exit 1;; esac; fi"#,
+        );
+        let apk = root
+            .join("platform/android/app/build/outputs/apk")
+            .join(if verb == "dev" { "debug" } else { "release" });
+        fs::create_dir_all(&apk).unwrap();
+        fs::write(apk.join("output-metadata.json"),r#"{"applicationId":"org.example.app.nshdebug","elements":[{"outputFile":"example.apk"}]}"#).unwrap();
+        fs::write(apk.join("example.apk"), []).unwrap();
+    }
+    let mut child = cli
+        .args([verb, os])
+        .args(extra)
+        .env_remove("NSH_IOS_EXPORT_OPTIONS")
+        .env_remove("NSH_REQUIRE_DISTRIBUTION")
+        .env_remove("NSH_ANDROID_KEYSTORE")
+        .env("FAIL", if fail { "1" } else { "0" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"1\n").unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn dev_streams_device_logs_and_can_detach() {
+    for os in ["ios", "android"] {
+        let out = mobile_cli("dev", os, &[], false);
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && log.contains(&format!("Rust [{os}]")),
+            "{out:?}"
+        );
+        assert!(!log.contains('\x1b') && !log.contains("BUILD_PATH=ignored"));
+        if os == "ios" {
+            assert!(
+                !log.contains("ignore.rsp")
+                    && !log.contains("Build/Example.app/Example")
+                    && !log.contains("ONLY_ACTIVE_ARCH = YES")
+                    && !log.contains("00000000-1111-2222-3333-444444444444"),
+                "{log}"
+            );
+            assert!(
+                log.contains("链接") && log.contains("main.swift:1:2: warning: missing docs"),
+                "{log}"
+            );
+        }
+        let out = mobile_cli("dev", os, &["--no-logs"], false);
+        assert!(out.status.success(), "{out:?}");
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(!log.contains("Rust [") && log.contains("已启动"), "{log}");
+    }
+}
+
+#[test]
+fn ios_build_failure_shows_cargo_diagnostics_and_skips_install() {
+    let out = mobile_cli("dev", "ios", &[], true);
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success()
+            && log.contains("Compiling my_crate")
+            && log.contains("error[E0308]")
+            && !log.contains("Installed"),
+        "{log}"
+    );
+}
+
+#[test]
+fn verbose_includes_full_build_output() {
+    let out = mobile_cli("dev", "ios", &["--verbose", "--no-logs"], false);
+    assert!(
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains("BUILD_PATH=ignored")
+            && String::from_utf8_lossy(&out.stdout)
+                .contains("00000000-1111-2222-3333-444444444444"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn release_build_supports_headless_and_opt_out_on_both_platforms() {
+    for os in ["ios", "android"] {
+        for args in [&[][..], &["--no-install", "--verbose"]] {
+            let out = mobile_cli("build", os, args, false);
+            let log = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && log.contains("已构建")
+                    && !log.contains("选择设备")
+                    && !log.contains("安装 "),
+                "{out:?}"
+            );
+            assert!(
+                log.contains(if os == "ios" {
+                    "Compiling my_crate"
+                } else {
+                    "compileNsh"
+                }),
+                "{log}"
+            );
+        }
+    }
+}
+
+#[test]
+fn package_is_noninteractive_and_forwards_build_failures() {
+    for os in ["ios", "android"] {
+        let out = mobile_cli("package", os, &["--verbose"], true);
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.status.success() && !log.contains("选择设备") && log.contains("error[E0308]"),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn native_output_reaches_terminal_before_xcode_flushes_script_results() {
+    let (t, mut cli) = fixture();
+    let root = t.path();
+    let init = Command::new(cli.get_program())
+        .current_dir(root)
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .args(["init", "ios"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let sdk = root.join("xcodebuild");
+    fs::write(
+        &sdk,
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do case "$arg" in NSH_BUILD_BIN=*) tool="${arg#*=}";; esac; done
+# 模拟 Xcode 将脚本输出暂存在缓冲区的行为。
+buffered=$("$tool" --version 2>&1)
+for n in 1 2 3 4 5 6 7 8 9 10; do
+    if grep -q 'nsh_build 0\.' terminal.log; then break; fi
+    sleep 0.1
+done
+echo 'Xcode flush'
+echo "$buffered"
+exit 65
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(sdk, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = root.join("terminal.log");
+    let out = cli
+        .args(["build", "ios"])
+        .stdout(fs::File::create(&log).unwrap())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text = fs::read_to_string(log).unwrap();
+    assert!(
+        text.find("nsh_build 0.").unwrap() < text.find("Xcode flush").unwrap(),
+        "{text}"
+    );
+}
+
+#[test]
+fn android_early_crash_reports_only_the_current_app_and_launch() {
+    let out = mobile_cli("dev", "android", &[], true);
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success() && log.contains("panic in app startup"),
+        "{log}"
+    );
+}
+
+#[test]
+fn selected_simulator_builds_only_its_active_architecture() {
+    use std::{io::Write, process::Stdio};
+    let (t, mut cli) = fixture();
+    let root = t.path();
+    let init = Command::new(cli.get_program())
+        .current_dir(root)
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .args(["init", "ios"])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    for (name, body) in [
+        (
+            "xcrun",
+            r#"case "$*" in
+        'simctl list devices available --json') echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-4":[{"udid":"SIM","name":"iPhone","state":"Booted","isAvailable":true}]}}';;
+        'xcdevice list --timeout 2') echo '[]';;
+        'simctl bootstatus SIM -b') exit 0;;
+        'simctl install SIM '*) exit 0;;
+        'simctl launch '*--console*' SIM org.example.app.nshdebug') echo 'simulator console';;
+        *) exit 9;; esac"#,
+        ),
+        ("xcode-select", "echo /fake"),
+        ("plutil", "echo org.example.app.nshdebug"),
+        (
+            "xcodebuild",
+            r#"case " $* " in *' ONLY_ACTIVE_ARCH=YES '*) exit 0;; *) echo 'Simulator unnecessarily builds all architectures';exit 1;; esac"#,
+        ),
+    ] {
+        let file = root.join(name);
+        fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir_all(
+        root.join("target/mobile/ios/Build/Products/Debug-iphonesimulator/Example.app"),
+    )
+    .unwrap();
+    let mut child = cli
+        .args(["dev", "ios"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"1\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("simulator console"),
+        "{out:?}"
+    );
 }

@@ -106,7 +106,7 @@ pub(crate) fn init(root: &Path, platform: Platform, version: &str) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn check(root: &Path, platform: Platform, version: &str) -> Result<()> {
+pub(crate) fn check(root: &Path, platform: Platform, version: &str) -> Result<String> {
     let dir = root.join("platform").join(platform.name());
     let data: Value = serde_json::from_slice(
         &fs::read(dir.join("nsh/manifest.json"))
@@ -146,13 +146,12 @@ pub(crate) fn check(root: &Path, platform: Platform, version: &str) -> Result<()
     if original != version {
         eprintln!("NSH 已从 {original} 变为 {version}，请核对原生接入脚本。现有工程会保留。");
     }
-    println!(
+    Ok(format!(
         "{} · 协议 1 · 模板 {} · 初始化时 NSH {}",
         dir.display(),
         data["templateVersion"],
         original
-    );
-    Ok(())
+    ))
 }
 pub fn resolve_root(cwd: &Path, explicit: Option<&Path>) -> Result<std::path::PathBuf> {
     let dir = if let Some(root) = explicit {

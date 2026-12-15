@@ -27,7 +27,7 @@ pub fn check(root: &Path, target: Option<&str>) -> Result<()> {
             println!("跳过 {}，当前宿主或工程未接入", os.name());
             continue;
         }
-        project::check(root, os, &version)?;
+        println!("{}", project::check(root, os, &version)?);
         let targets = crate::output(Command::new("rustup").args([
             "target",
             "list",

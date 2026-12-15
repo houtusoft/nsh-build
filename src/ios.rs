@@ -1,7 +1,7 @@
 use crate::{
-    checked,
+    MobileOptions, checked,
     devices::{self, Device},
-    one_file, output,
+    one_file, output, progress,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -25,8 +25,7 @@ fn xcode(root: &Path, configuration: &str, destination: &str) -> Result<Command>
     let project = one_file(&root.join("platform/ios"), "xcodeproj")?;
     let scheme = project.file_stem().context("找不到共享方案")?;
     let mut cmd = Command::new("xcodebuild");
-    cmd.arg(format!("NSH_BUILD_BIN={}", env::current_exe()?.display()))
-        .current_dir(root)
+    cmd.current_dir(root)
         .arg("-project")
         .arg(&project)
         .arg("-scheme")
@@ -39,11 +38,72 @@ fn xcode(root: &Path, configuration: &str, destination: &str) -> Result<Command>
             "-derivedDataPath",
         ])
         .arg(root.join("target/mobile/ios"))
-        .args(["-quiet", "-disableAutomaticPackageResolution"]);
+        .arg("-disableAutomaticPackageResolution");
     if let Ok(team) = env::var("NSH_IOS_TEAM") {
         cmd.arg(format!("DEVELOPMENT_TEAM={team}"));
     }
     Ok(cmd)
+}
+
+// xcodebuild 会缓存 Run Script 的全部输出。只在 CLI 构建时让原生回调将
+// Cargo/NSH 输出写入独立文件，避免改变已有工程的脚本和 IDE 构建行为。
+#[cfg(unix)]
+fn run_xcode(name: &str, mut cmd: Command, verbose: bool) -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+    let dir = tempfile::tempdir()?;
+    let tool = dir.path().join("nsh_build");
+    symlink(env::current_exe()?, tool.with_extension("bin"))?;
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+exec "$0.bin" "$@" >>"$0.log" 2>&1
+"#,
+    )?;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    let file = fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(tool.with_extension("log"))?;
+    cmd.arg(format!("NSH_BUILD_BIN={}", tool.display()));
+    thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel::<()>();
+        let tail = scope.spawn(move || -> Result<()> {
+            let mut reader = BufReader::new(file);
+            let mut bytes = Vec::new();
+            let mut done = false;
+            loop {
+                let n = reader.read_until(b'\n', &mut bytes)?;
+                if bytes.ends_with(b"\n") || (done && n == 0 && !bytes.is_empty()) {
+                    progress::line(&bytes, verbose)?;
+                    bytes.clear();
+                }
+                if n == 0 {
+                    if done {
+                        return Ok(());
+                    }
+                    done = rx.recv_timeout(Duration::from_millis(80))
+                        != Err(mpsc::RecvTimeoutError::Timeout);
+                }
+            }
+        });
+        let result = progress::stream(name, cmd, verbose);
+        drop(tx);
+        tail.join().expect("Rust 编译日志线程异常")?;
+        result
+    })
+}
+
+#[cfg(not(unix))]
+fn run_xcode(name: &str, mut cmd: Command, verbose: bool) -> Result<()> {
+    cmd.arg(format!("NSH_BUILD_BIN={}", env::current_exe()?.display()));
+    progress::stream(name, cmd, verbose)
 }
 
 fn app(root: &Path, configuration: &str, sdk: &str) -> Result<PathBuf> {
@@ -55,9 +115,11 @@ fn app(root: &Path, configuration: &str, sdk: &str) -> Result<PathBuf> {
     )
 }
 
-pub(crate) fn dev(root: &Path, device: &Device) -> Result<()> {
-    if device.simulator {
-        checked(Command::new("xcrun").args(["simctl", "bootstatus", &device.id, "-b"]))?;
+fn build_app(root: &Path, device: Option<&Device>, mode: &str, verbose: bool) -> Result<PathBuf> {
+    if let Some(device) = device.filter(|d| d.simulator) {
+        let mut boot = Command::new("xcrun");
+        boot.args(["simctl", "bootstatus", &device.id, "-b"]);
+        progress::stream("等待 iOS 模拟器就绪", boot, verbose)?;
         // Xcode 27 使用 DeviceHub，模拟器也可以在没有图形会话的环境中运行。
         let developer = output(Command::new("xcode-select").arg("-p"))?;
         let dir = Path::new(&developer);
@@ -74,63 +136,75 @@ pub(crate) fn dev(root: &Path, device: &Device) -> Result<()> {
                 .status();
         }
     }
-    checked(xcode(root, "Debug", &format!("id={}", device.id))?.arg("build"))?;
-    let path = app(
+    let destination =
+        device.map_or_else(|| "generic/platform=iOS".into(), |d| format!("id={}", d.id));
+    let mut build = xcode(root, mode, &destination)?;
+    if device.is_some_and(|d| d.simulator) {
+        build.arg("ONLY_ACTIVE_ARCH=YES");
+    }
+    build.arg("build");
+    run_xcode(&format!("Xcode · 构建 {mode}"), build, verbose)?;
+    app(
         root,
-        "Debug",
-        if device.simulator {
+        mode,
+        if device.is_some_and(|d| d.simulator) {
             "iphonesimulator"
         } else {
             "iphoneos"
         },
-    )?;
+    )
+}
+
+fn install(path: &Path, device: &Device, verbose: bool) -> Result<String> {
     let id = output(
         Command::new("plutil")
             .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
             .arg(path.join("Info.plist")),
     )?;
+    let mut install = Command::new("xcrun");
     if device.simulator {
-        checked(
-            Command::new("xcrun")
-                .args(["simctl", "install", &device.id])
-                .arg(path),
-        )?;
-        let launch = output(
-            Command::new("xcrun")
-                .env("SIMCTL_CHILD_NSH_DEVELOPMENT", "1")
-                .args([
-                    "simctl",
-                    "launch",
-                    "--terminate-running-process",
-                    &device.id,
-                    &id,
-                ]),
-        )?;
-        // simctl 返回进程号时 UIKit 可能还没完成启动，不能把随即退出当作启动成功。
-        let pid = launch
-            .split_whitespace()
-            .last()
-            .and_then(|v| v.parse::<u32>().ok())
-            .filter(|pid| *pid > 0)
-            .with_context(|| format!("无法读取模拟器应用 PID，{launch}"))?;
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        checked(Command::new("/bin/kill").arg("-0").arg(pid.to_string()))
-            .context("应用在启动时退出，请用 Xcode 查看启动日志")?;
-        println!("{launch}");
+        install.args(["simctl", "install", &device.id]);
     } else {
-        checked(
-            Command::new("xcrun")
-                .args([
-                    "devicectl",
-                    "device",
-                    "install",
-                    "app",
-                    "--device",
-                    &device.id,
-                ])
-                .arg(path),
-        )?;
-        checked(Command::new("xcrun").args([
+        install.args([
+            "devicectl",
+            "device",
+            "install",
+            "app",
+            "--device",
+            &device.id,
+        ]);
+    }
+    install.arg(path);
+    let label = format!("安装 {id}");
+    if verbose {
+        progress::stream(&label, install, true)?;
+    } else {
+        progress::phase(&label, || output(&mut install))?;
+    }
+    Ok(id)
+}
+
+pub(crate) fn dev(
+    root: &Path,
+    device: &Device,
+    options: MobileOptions,
+    lock: fs::File,
+) -> Result<()> {
+    let path = build_app(root, Some(device), "Debug", options.verbose)?;
+    let id = install(&path, device, options.verbose)?;
+    let mut launch = Command::new("xcrun");
+    if device.simulator {
+        launch.env("SIMCTL_CHILD_NSH_DEVELOPMENT", "1").args([
+            "simctl",
+            "launch",
+            "--terminate-running-process",
+        ]);
+        if !options.no_logs {
+            launch.arg("--console");
+        }
+        launch.arg(&device.id);
+    } else {
+        launch.args([
             "devicectl",
             "device",
             "process",
@@ -140,9 +214,37 @@ pub(crate) fn dev(root: &Path, device: &Device) -> Result<()> {
             "--terminate-existing",
             "--environment-variables",
             r#"{"NSH_DEVELOPMENT":"1"}"#,
-            &id,
-        ]))?;
+        ]);
+        if !options.no_logs {
+            launch.arg("--console");
+        }
     }
+    launch.arg(&id);
+    if !options.no_logs {
+        println!("› 启动 {id} · 实时日志 · Ctrl+C 结束调试");
+        let mut console = launch.spawn().context("无法启动 iOS 应用控制台")?;
+        // 控制台会持续占用进程，安装完成后允许在另一个终端重新构建。
+        drop(lock);
+        let status = console.wait()?;
+        ensure!(status.success(), "iOS 应用控制台退出 ({status})");
+        return Ok(());
+    }
+    progress::phase("启动 iOS 应用", || {
+        let result = output(&mut launch)?;
+        if device.simulator {
+            // 无控制台时 simctl 会提前返回，等待 UIKit 启动后再次确认进程存活。
+            let pid = result
+                .split_whitespace()
+                .last()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|pid| *pid > 0)
+                .with_context(|| format!("无法读取模拟器应用 PID，{result}"))?;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            checked(Command::new("/bin/kill").arg("-0").arg(pid.to_string()))
+                .context("应用在启动时退出，请用 Xcode 查看启动日志")?;
+        }
+        Ok(())
+    })?;
     println!("已启动 {id} · {}", device.label);
     Ok(())
 }
@@ -174,14 +276,21 @@ pub(crate) fn export_method(
     Ok(method)
 }
 
-pub(crate) fn release(root: &Path, package: bool) -> Result<()> {
-    let mut cmd = xcode(root, "Release", "generic/platform=iOS")?;
+pub(crate) fn release(
+    root: &Path,
+    package: bool,
+    device: Option<&Device>,
+    verbose: bool,
+) -> Result<()> {
     if !package {
-        println!("正在构建 iOS Release 应用…");
-        checked(cmd.arg("build"))?;
-        println!("已构建 {}", app(root, "Release", "iphoneos")?.display());
+        let path = build_app(root, device, "Release", verbose)?;
+        println!("已构建 {}", path.display());
+        if let Some(device) = device {
+            install(&path, device, verbose)?;
+        }
         return Ok(());
     }
+    let mut cmd = xcode(root, "Release", "generic/platform=iOS")?;
     let plist = env::var_os("NSH_IOS_EXPORT_OPTIONS")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("platform/ios/ExportOptions.plist"));
@@ -198,21 +307,21 @@ pub(crate) fn release(root: &Path, package: bool) -> Result<()> {
     fs::create_dir_all(&dest)?;
     let stage = tempfile::tempdir_in(&dest)?;
     let archive = stage.path().join("App.xcarchive");
-    println!("正在归档 iOS Release 应用…");
-    checked(cmd.arg("-archivePath").arg(&archive).arg("archive"))?;
+    cmd.arg("-archivePath").arg(&archive).arg("archive");
+    run_xcode("Xcode · 归档 Release", cmd, verbose)?;
     let export = tempfile::tempdir_in(&dest)?;
-    println!("正在导出 IPA（{method}）…");
-    checked(
-        Command::new("xcodebuild")
-            .args(["-exportArchive", "-archivePath"])
-            .arg(&archive)
-            .arg("-exportPath")
-            .arg(export.path())
-            .arg("-exportOptionsPlist")
-            .arg(plist),
-    )?;
+    let mut cmd = Command::new("xcodebuild");
+    cmd.args(["-exportArchive", "-archivePath"])
+        .arg(&archive)
+        .arg("-exportPath")
+        .arg(export.path())
+        .arg("-exportOptionsPlist")
+        .arg(plist);
+    progress::stream(&format!("Xcode · 导出 IPA ({method})"), cmd, verbose)?;
     let file = one_file(export.path(), "ipa")?;
-    crate::artifacts::ios(&archive, &file)?;
+    progress::phase("校验 IPA 签名和 dSYM", || {
+        crate::artifacts::ios(&archive, &file)
+    })?;
     let name = file.file_name().context("缺少 IPA 文件名")?;
     fs::rename(&file, stage.path().join(name))?;
     crate::publish(stage.path(), &dest)?;

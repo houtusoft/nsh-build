@@ -70,7 +70,7 @@ pub(crate) fn android(jni: &Path, package: &Path, id: &str) -> Result<()> {
         let from_aab = packed_id(&mut aab, &format!("base/lib/{lib}"), false)?;
         let debug = packed_id(&mut symbols, &format!("{lib}.dbg"), true)?;
         check_ids(&abi, &[&source, &from_apk, &from_aab, &debug])?;
-        println!("{abi} 原生库、APK、AAB 和符号的 Build ID 一致");
+        crate::progress::line(format!("  {abi} · Build ID 一致").as_bytes(), true)?;
         count += 1;
     }
     ensure!(count > 0, "没有可验证的 Android 原生库");
@@ -137,6 +137,9 @@ pub(crate) fn ios(archive: &Path, ipa: &Path) -> Result<()> {
         "iOS",
         &[packaged.as_bytes(), archived.as_bytes(), dsym.as_bytes()],
     )?;
-    println!("IPA 签名验证通过，IPA、归档和 dSYM 的 UUID 一致（{packaged}）");
+    crate::progress::line(
+        format!("  IPA、归档和 dSYM 的 UUID 一致（{packaged}）").as_bytes(),
+        true,
+    )?;
     Ok(())
 }
