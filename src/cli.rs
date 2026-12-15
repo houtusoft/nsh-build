@@ -1,0 +1,96 @@
+use crate::{Platform, desktop, doctor, nsh, project};
+use anyhow::{Result, ensure};
+use clap::{Args, Parser, Subcommand};
+use std::{ffi::OsString, path::PathBuf, process::ExitCode};
+#[derive(Parser)]
+#[command(version, about = "构建和运行 NSH 应用")]
+struct Cli {
+    #[arg(long)]
+    project_root: Option<PathBuf>,
+    #[command(subcommand)]
+    action: Action,
+}
+#[derive(Args)]
+struct TargetArgs {
+    /// ios、android、macos、windows、linux。省略时使用当前桌面
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    target_and_options: Vec<OsString>,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// 在空目录初始化移动端工程
+    Init { platform: Platform },
+    /// 运行桌面应用或选择移动设备并启动 Debug
+    #[command(alias = "run")]
+    Dev(TargetArgs),
+    /// 构建 Release 应用
+    Build(TargetArgs),
+    /// 导出安装包和调试符号
+    Package(TargetArgs),
+    /// 检查指定平台或当前已接入的平台
+    Doctor { target: Option<String> },
+    #[command(hide = true)]
+    Native(nsh::Native),
+}
+pub fn run() -> Result<ExitCode> {
+    let args = Cli::parse();
+    let root = project::resolve_root(&std::env::current_dir()?, args.project_root.as_deref())?;
+    match args.action {
+        Action::Init { platform } => project::init(&root, platform, &crate::nsh_version()?)?,
+        Action::Doctor { target } => doctor::check(&root, target.as_deref())?,
+        Action::Native(options) => nsh::compile(&root, &options)?,
+        action => {
+            let (verb, params) = match action {
+                Action::Dev(p) => ("dev", p),
+                Action::Build(p) => ("build", p),
+                Action::Package(p) => ("package", p),
+                _ => unreachable!(),
+            };
+            // clap 会吞掉首个位置参数前的 --。保留它对帮助和未知位置参数的转发语义。
+            let raw = std::env::args_os().collect::<Vec<_>>();
+            let explicit_forward = raw
+                .len()
+                .checked_sub(params.target_and_options.len() + 1)
+                .and_then(|i| raw.get(i))
+                .is_some_and(|s| s == "--");
+            let mut rest = params.target_and_options.as_slice();
+            let target = if !explicit_forward
+                && let Some(t) = rest
+                    .first()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.starts_with('-'))
+            {
+                rest = &rest[1..];
+                Some(t)
+            } else {
+                None
+            };
+            if !explicit_forward && rest.first().is_some_and(|s| s == "--") {
+                rest = &rest[1..];
+            } else if !explicit_forward && rest.first().is_some_and(|s| s == "--help" || s == "-h")
+            {
+                println!("nsh_build {verb} [ios|android|macos|windows|linux] [-- NSH 参数]");
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(os) = mobile(target) {
+                ensure!(rest.is_empty(), "移动端不支持额外参数");
+                project::check(&root, os, &crate::nsh_version()?)?;
+                if verb == "dev" {
+                    crate::dev(&root, os)?;
+                } else {
+                    crate::build(&root, os, verb == "package")?;
+                }
+            } else {
+                return desktop::run(&root, verb, target, rest);
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+pub fn mobile(target: Option<&str>) -> Option<Platform> {
+    match target {
+        Some("ios") => Some(Platform::Ios),
+        Some("android") => Some(Platform::Android),
+        _ => None,
+    }
+}
