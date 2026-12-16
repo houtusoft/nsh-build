@@ -33,6 +33,15 @@ enum Action {
     Native(nsh::Native),
 }
 pub fn run() -> Result<ExitCode> {
+    run_inner(false)
+}
+
+/// 仅供独立 CLI 入口使用，允许将前台进程交给最终命令。库调用仍返回调用方。
+pub fn run_cli() -> Result<ExitCode> {
+    run_inner(true)
+}
+
+fn run_inner(allow_exec: bool) -> Result<ExitCode> {
     let args = Cli::parse();
     let root = project::resolve_root(&std::env::current_dir()?, args.project_root.as_deref())?;
     match args.action {
@@ -102,7 +111,7 @@ pub fn run() -> Result<ExitCode> {
                     println!("{info}");
                 }
                 if verb == "dev" {
-                    crate::dev_with_options(&root, os, opts)?;
+                    crate::dev_with_options(&root, os, opts, allow_exec)?;
                 } else {
                     crate::build_with_options(&root, os, verb == "package", opts)?;
                 }

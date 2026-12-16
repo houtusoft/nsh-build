@@ -1,3 +1,3 @@
 fn main() -> anyhow::Result<std::process::ExitCode> {
-    nsh_build::run()
+    nsh_build::run_cli()
 }

@@ -36,7 +36,7 @@ impl Platform {
 mod cli;
 mod desktop;
 mod doctor;
-pub use cli::run;
+pub use cli::{run, run_cli};
 
 fn nsh_version() -> Result<String> {
     let line = output(Command::new("nsh").arg("--version"))?;
@@ -82,14 +82,19 @@ struct MobileOptions {
 }
 
 pub fn dev(root: &Path, platform: Platform) -> Result<()> {
-    dev_with_options(root, platform, MobileOptions::default())
+    dev_with_options(root, platform, MobileOptions::default(), false)
 }
 
-fn dev_with_options(root: &Path, platform: Platform, options: MobileOptions) -> Result<()> {
+fn dev_with_options(
+    root: &Path,
+    platform: Platform,
+    options: MobileOptions,
+    allow_exec: bool,
+) -> Result<()> {
     let device = pick(platform)?;
     let lock = platform_lock(root, platform)?;
     match platform {
-        Platform::Ios => ios::dev(root, &device, options, lock),
+        Platform::Ios => ios::dev(root, &device, options, lock, allow_exec),
         Platform::Android => android::dev(root, &device, options, lock),
     }
 }

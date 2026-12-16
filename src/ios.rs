@@ -194,6 +194,7 @@ pub(crate) fn dev(
     device: &Device,
     options: MobileOptions,
     lock: fs::File,
+    _allow_exec: bool,
 ) -> Result<()> {
     let path = build_app(root, Some(device), "Debug", options.verbose)?;
     let id = install(&path, device, options.verbose)?;
@@ -227,6 +228,12 @@ pub(crate) fn dev(
     launch.arg(&id);
     if !options.no_logs {
         println!("› 启动 {id} · 实时日志 · Ctrl+C 结束调试");
+        // 用控制台替换 CLI，Shell 会等它处理完 SIGINT 和最后一行日志。构建锁随 exec 关闭。
+        #[cfg(unix)]
+        if _allow_exec {
+            use std::os::unix::process::CommandExt;
+            return Err(launch.exec()).context("无法启动 iOS 应用控制台");
+        }
         let mut console = launch.spawn().context("无法启动 iOS 应用控制台")?;
         // 控制台会持续占用进程，安装完成后允许在另一个终端重新构建。
         drop(lock);

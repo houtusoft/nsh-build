@@ -447,7 +447,7 @@ fn selected_simulator_builds_only_its_active_architecture() {
         'xcdevice list --timeout 2') echo '[]';;
         'simctl bootstatus SIM -b') exit 0;;
         'simctl install SIM '*) exit 0;;
-        'simctl launch '*--console*' SIM org.example.app.nshdebug') echo 'simulator console';;
+        'simctl launch '*--console*' SIM org.example.app.nshdebug') echo simulator console $$;;
         *) exit 9;; esac"#,
         ),
         ("xcode-select", "echo /fake"),
@@ -473,9 +473,11 @@ fn selected_simulator_builds_only_its_active_architecture() {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(b"1\n").unwrap();
+    let pid = child.id();
     let out = child.wait_with_output().unwrap();
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("simulator console"),
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains(&format!("simulator console {pid}")),
         "{out:?}"
     );
 }
