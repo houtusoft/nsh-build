@@ -13,6 +13,21 @@ pub(crate) fn interactive() -> bool {
     io::stdout().is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb")
 }
 
+// Cargo 运行在 Gradle 管道或 Xcode 的临时文件后面，只有外层能判断终端能力。
+pub(crate) fn cargo_color() -> &'static str {
+    match std::env::var("CARGO_TERM_COLOR").as_deref() {
+        Ok("always") => "always",
+        Ok("never") => "never",
+        _ if interactive()
+            && console::colors_enabled()
+            && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) =>
+        {
+            "always"
+        }
+        _ => "never",
+    }
+}
+
 pub(crate) fn phase<T>(name: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
     let start = Instant::now();
     let result = if interactive() {
@@ -140,7 +155,11 @@ fn compact(line: &str) -> Option<&str> {
     if line.starts_with("✓ built the Rust app ") {
         return Some("✓ NSH 资源已生成");
     }
-    if task == "Compiling" {
+    // 只对匹配用的文本去色，保留原始 Cargo 状态和诊断的 ANSI 样式。
+    if task == "Compiling"
+        || (line.contains("Compiling")
+            && console::strip_ansi_codes(line).split_whitespace().next() == Some("Compiling"))
+    {
         return Some(line.split(" (/").next().unwrap_or(line));
     }
     if line.starts_with('/') && line.contains("/target/mobile/ios/Build/") && !line.contains(": ") {
@@ -244,4 +263,17 @@ pub(crate) fn line(buf: &[u8], verbose: bool) -> io::Result<()> {
     }
     let clear = if interactive() { "\r\x1b[2K" } else { "" };
     writeln!(io::stdout().lock(), "{clear}{line}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_keeps_cargo_colors_and_diagnostics() {
+        let status = "\x1b[1m\x1b[92m   Compiling\x1b[0m app v1.0.0";
+        assert_eq!(compact(&format!("{status} (/path/to/app)")), Some(status));
+        let error = "\x1b[1m\x1b[91merror[E0308]\x1b[0m: mismatched types (/path/to/app)";
+        assert_eq!(compact(error), Some(error));
+    }
 }

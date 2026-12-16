@@ -29,13 +29,13 @@ nsh_build dev android
 ~~~
 
 - 在终端用 ↑ / ↓ 移动，Enter 确认，Esc 或 `q` 取消。即使只有一台设备，也要确认后才会安装。长列表可用 Page Up / Page Down 翻页。管道输入或简易终端下，`dev` 保留编号选择，输入结束时取消。
-- iOS 优先展示真机和已启动的模拟器。按 `a` 或选中列表末尾的展开项可查看未启动的模拟器。选择后会自动开机并等待系统就绪。指定模拟器时只编译当前架构。
+- iOS 默认列出全部可用设备，依次为真机、已启动的模拟器和未启动的模拟器。列表超过终端高度时可滚动。选中未启动的模拟器后会自动开机并等待系统就绪，构建时只编译所选模拟器的当前架构。
 - Android 只展示 `adb devices -l` 中已授权且在线的设备。Debug 构建只编译所选设备的 ABI。
 - 以 org.example.app 为例，两端的 Debug 标识均为 `org.example.app.nshdebug`，与现有正式版和旧开发版隔离。Release 使用 `org.example.app`。
 
 ### 构建输出与 Rust 日志
 
-移动端 `dev`、`build` 和 `package` 都会显示当前阶段、耗时和编译输出。交互终端在等待时显示动态省略号。默认折叠 Xcode 的环境设置、临时路径和 Gradle 跳过的任务。需要排查完整命令时追加 `--verbose`。详细输出可能包含本机路径、签名信息和环境变量，请检查后再分享。
+移动端 `dev`、`build` 和 `package` 都会显示当前阶段、耗时和编译输出。交互终端在等待时显示动态省略号，并保留 Cargo 的状态和诊断颜色。重定向时 Cargo 默认输出纯文本。可用 `CARGO_TERM_COLOR=never` 或 `CARGO_TERM_COLOR=always` 手动控制。默认折叠 Xcode 的环境设置、临时路径和 Gradle 跳过的任务。需要排查完整命令时追加 `--verbose`。详细输出可能包含本机路径、签名信息和环境变量，请检查后再分享。
 
 `dev` 默认在启动后持续输出应用日志。Rust 业务代码可以用 `log::info!`、`log::warn!` 和 `log::error!`。Android 请优先使用 `log`，不要依赖 `println!`。
 

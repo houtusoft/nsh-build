@@ -141,7 +141,7 @@ name = "my-app"
 }
 
 #[test]
-fn picker_can_expand_stopped_simulators_without_auto_selecting() {
+fn picker_lists_stopped_simulators_without_an_extra_step() {
     let row = |name: &str, booted| devices::Device {
         id: name.into(),
         label: name.into(),
@@ -150,10 +150,9 @@ fn picker_can_expand_stopped_simulators_without_auto_selecting() {
     };
     let list = [row("Booted", true), row("Stopped", false)];
     let mut prompt = Vec::new();
-    assert!(devices::choose(&list, &mut "2\nq\n".as_bytes(), &mut prompt).is_err());
+    let selected = devices::choose(&list, &mut "2\n".as_bytes(), &mut prompt).unwrap();
     let prompt = String::from_utf8(prompt).unwrap();
-    assert!(prompt.contains("a 展开") && !prompt.contains("Stopped"));
-    let selected = devices::choose(&list, &mut "a\n2\n".as_bytes(), &mut Vec::new()).unwrap();
+    assert!(prompt.contains("2. Stopped") && !prompt.contains("展开"));
     assert_eq!(selected.id, "Stopped");
     assert_eq!(
         devices::choose(&list[1..], &mut "1\n".as_bytes(), &mut Vec::new())

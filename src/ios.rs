@@ -59,11 +59,16 @@ fn run_xcode(name: &str, mut cmd: Command, verbose: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let tool = dir.path().join("nsh_build");
     symlink(env::current_exe()?, tool.with_extension("bin"))?;
+    // 原生脚本通过 env -i 清空环境，在转发器内恢复外层的 Cargo 颜色设置。
+    let color = progress::cargo_color();
     fs::write(
         &tool,
-        r#"#!/bin/sh
+        format!(
+            r#"#!/bin/sh
+export CARGO_TERM_COLOR={color}
 exec "$0.bin" "$@" >>"$0.log" 2>&1
-"#,
+"#
+        ),
     )?;
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
     let file = fs::File::options()

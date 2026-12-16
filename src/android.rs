@@ -42,6 +42,7 @@ fn gradle(root: &Path) -> Result<Command> {
         "gradlew"
     }));
     cmd.env("NSH_BUILD_BIN", env::current_exe()?)
+        .env("CARGO_TERM_COLOR", progress::cargo_color())
         .current_dir(project)
         .args(["--console=plain", "--max-workers=4"]);
     Ok(cmd)

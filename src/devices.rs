@@ -19,30 +19,18 @@ pub(crate) fn choose<'a>(
         !list.is_empty(),
         "没有可用设备，请连接并授权真机或启动模拟器"
     );
-    // 排序时已经把未启动的模拟器放在末尾。没有在线设备时直接展示全部。
-    let mut visible = visible_count(list);
-    let mut displayed = 0;
+    for (i, device) in list.iter().enumerate() {
+        writeln!(out, "{:>2}. {}", i + 1, device.label)?;
+    }
     loop {
-        for (i, device) in list.iter().enumerate().take(visible).skip(displayed) {
-            writeln!(out, "{:>2}. {}", i + 1, device.label)?;
-        }
-        displayed = visible;
-        write!(out, "请选择设备 [1-{visible}")?;
-        if visible < list.len() {
-            write!(out, "，a 展开其余 {} 台模拟器", list.len() - visible)?;
-        }
-        write!(out, "，q 取消] ▶ ")?;
+        write!(out, "请选择设备 [1-{}，q 取消] ▶ ", list.len())?;
         out.flush()?;
         let mut line = String::new();
         if input.read_line(&mut line)? == 0 || line.trim().eq_ignore_ascii_case("q") {
             bail!("已取消，未安装应用");
         }
-        if line.trim().eq_ignore_ascii_case("a") && visible < list.len() {
-            visible = list.len();
-            continue;
-        }
         if let Ok(index) = line.trim().parse::<usize>()
-            && (1..=visible).contains(&index)
+            && (1..=list.len()).contains(&index)
         {
             return Ok(&list[index - 1]);
         }
@@ -152,29 +140,18 @@ pub(crate) fn select(list: &[Device]) -> Result<&Device> {
         !list.is_empty(),
         "没有可用设备，请连接并授权真机或启动模拟器"
     );
-    let initial = visible_count(list);
-    let mut visible = initial;
+    let count = list.len();
     let mut cursor = 0usize;
     loop {
         let (rows, cols) = term.size();
         let width = usize::from(cols).saturating_sub(1).max(2);
-        let limit = usize::from(rows).saturating_sub(4).clamp(1, 10);
-        let count = visible + usize::from(initial < list.len());
+        let limit = usize::from(rows).saturating_sub(4).max(1);
         let start = (cursor.saturating_sub(limit / 2)).min(count.saturating_sub(limit));
         let end = (start + limit).min(count);
         let title = format!("?  选择设备    {} / {}", cursor + 1, count);
         term.write_line(&style(truncate_str(&title, width, "…")).bold().to_string())?;
-        for i in start..end {
-            let label = if i == visible {
-                if visible == initial {
-                    format!("展开其余 {} 台模拟器", list.len() - initial)
-                } else {
-                    "收起未启动的模拟器".into()
-                }
-            } else {
-                list[i].label.clone()
-            };
-            let row = format!("  {} {label}", if i == cursor { "❯" } else { " " });
+        for (i, device) in list.iter().enumerate().take(end).skip(start) {
+            let row = format!("  {} {}", if i == cursor { "❯" } else { " " }, device.label);
             let row = truncate_str(&row, width, "…");
             if i == cursor {
                 term.write_line(&style(row).cyan().bold().to_string())?;
@@ -182,13 +159,8 @@ pub(crate) fn select(list: &[Device]) -> Result<&Device> {
                 term.write_line(&row)?;
             }
         }
-        let more = if initial < list.len() {
-            "   a 展开/收起"
-        } else {
-            ""
-        };
-        let help = format!("  ↑↓ 移动   Enter 确认{more}   Esc 或 q 取消");
-        term.write_line(&style(truncate_str(&help, width, "…")).dim().to_string())?;
+        let help = "  ↑↓ 移动   Enter 确认   Esc 或 q 取消";
+        term.write_line(&style(truncate_str(help, width, "…")).dim().to_string())?;
         term.flush()?;
         let key = term.read_key_raw();
         term.clear_last_lines(end - start + 2)?;
@@ -200,22 +172,9 @@ pub(crate) fn select(list: &[Device]) -> Result<&Device> {
             Key::End => cursor = count - 1,
             Key::PageUp => cursor = cursor.saturating_sub(limit),
             Key::PageDown => cursor = (cursor + limit).min(count - 1),
-            Key::Enter if cursor < visible => return Ok(&list[cursor]),
-            Key::Enter | Key::Char('a' | 'A') if initial < list.len() => {
-                visible = if visible == initial {
-                    list.len()
-                } else {
-                    initial
-                };
-                cursor = cursor.min(visible);
-            }
+            Key::Enter => return Ok(&list[cursor]),
             Key::Escape | Key::CtrlC | Key::Char('q' | 'Q' | '\x04') => bail!("已取消，未安装应用"),
             _ => {}
         }
     }
-}
-
-fn visible_count(list: &[Device]) -> usize {
-    let active = list.iter().take_while(|d| d.booted).count();
-    if active == 0 { list.len() } else { active }
 }
