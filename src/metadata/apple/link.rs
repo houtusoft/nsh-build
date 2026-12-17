@@ -35,12 +35,9 @@ pub(super) fn response(args: &[String]) -> String {
 }
 
 // 仅接受 NSH 0.9 的已知 bin 脚本结构。描述阶段脚本可能完全没有链接输出。
-// 模拟器 __entitlements 由 Xcode 的 ProcessProductPackaging 与 Ld 接管。
-pub(crate) fn check_runner_script(
-    script: &str,
-    inputs: &AppleInputs,
-    simulator: bool,
-) -> Result<()> {
+// nsh build 可能保留上次模拟器打包的 bin 脚本，不能用本次 Xcode 目标推断脚本内容。
+// 只识别完整的模拟器片段，不转发它。两种目标的权限都由 Xcode 处理。
+pub(crate) fn check_runner_script(script: &str, inputs: &AppleInputs) -> Result<()> {
     let body: Vec<_> = script
         .lines()
         .map(str::trim)
@@ -50,9 +47,10 @@ pub(crate) fn check_runner_script(
         "fn main() {",
         r#"println!("cargo:rerun-if-changed=build.rs");"#,
     ];
-    if simulator && body.iter().any(|s| s.contains("simulator.xcent")) {
+    let xcent = r#"println!("cargo:rerun-if-changed=simulator.xcent");"#;
+    if body.get(expected.len()) == Some(&xcent) {
         expected.extend([
-            r#"println!("cargo:rerun-if-changed=simulator.xcent");"#,
+            xcent,
             r#"let entitlements = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("simulator.xcent");"#,
             r#"for argument in ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker"] {"#,
             r#"println!("cargo:rustc-link-arg-bins={argument}");"#,

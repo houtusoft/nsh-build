@@ -29,7 +29,15 @@ nsh_build dev android --managed
 nsh_build inspect android --managed --target aarch64-linux-android --json
 ~~~
 
-托管工程保存在 `.nsh/mobile/hosts`。已有对应平台目录时会拒绝托管。需要自定义原生代码或发布时使用自有工程。已有自有工程可直接执行以下命令。
+托管工程保存在 `.nsh/mobile/hosts`。已有对应平台目录时会拒绝托管。需要自定义原生代码或发布时使用自有工程。
+
+在 iPhone 真机上运行托管示例时，通过 `NSH_IOS_TEAM` 指定 Apple 开发团队的 Team ID。Xcode 需要有可用于 Debug 标识（如 `org.example.app.nshdebug`）的签名证书和描述文件。遇到 `requires a development team` 时先检查该变量，无需修改托管缓存。模拟器无需指定团队。
+
+~~~sh
+NSH_IOS_TEAM=你的团队ID nsh_build dev ios --managed
+~~~
+
+已有自有工程可直接执行以下命令。
 
 ~~~bash
 nsh_build doctor

@@ -43,7 +43,7 @@ pub(super) fn resolve_inputs(
             let Inputs::Apple(ios) = &inputs else {
                 bail!("iOS 最终链接需要升级到协议 2")
             };
-            apple::check_runner_script(&script, ios, triple != "aarch64-apple-ios")?;
+            apple::check_runner_script(&script, ios)?;
         }
     }
     Ok((plan, inputs))

@@ -258,13 +258,12 @@ fn main() {
     }
 }
 "#;
-    check_runner_script(known, &input, false).unwrap();
-    assert!(check_runner_script(&known.replace("-ObjC", "-force_load"), &input, false).is_err());
+    check_runner_script(known, &input).unwrap();
+    assert!(check_runner_script(&known.replace("-ObjC", "-force_load"), &input).is_err());
     assert!(
         check_runner_script(
             &known.replace("fn main() {", "fn main() { extra();"),
             &input,
-            false
         )
         .is_err()
     );
@@ -273,7 +272,48 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 }
 "#;
-    check_runner_script(empty, &input, true).unwrap();
+    check_runner_script(empty, &input).unwrap();
+}
+
+// 官方 CLI 打包过模拟器后，nsh build 可以保留这一段 bin 专用参数。
+const SIMULATOR_SCRIPT: &str = r#"fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=simulator.xcent");
+    let entitlements = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("simulator.xcent");
+    for argument in ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker"] {
+        println!("cargo:rustc-link-arg-bins={argument}");
+    }
+    println!("cargo:rustc-link-arg-bins={}", entitlements.display());
+}
+"#;
+
+#[test]
+fn ios_link_device_accepts_cached_simulator_script_without_linker_args() {
+    let inputs = AppleInputs::default();
+    check_runner_script(SIMULATOR_SCRIPT, &inputs).unwrap();
+    assert_eq!(link::response(&inputs.args), "");
+}
+
+#[test]
+fn ios_link_device_checks_linker_args_after_cached_simulator_section() {
+    let cached = SIMULATOR_SCRIPT.strip_suffix("}\n").unwrap().to_owned()
+        + r#"    let arguments: &[&str] = &["-ObjC"];
+    for argument in arguments {
+        println!("cargo:rustc-link-arg-bins={argument}");
+    }
+}
+"#;
+    let mut device = plan(vec![entry("lib", "linkerArgs", json!(["-ObjC"]))]);
+    device.target = "aarch64-apple-ios".into();
+    let inputs = resolve(&mut device, Path::new("absent")).unwrap();
+    check_runner_script(&cached, &inputs).unwrap();
+    assert_eq!(link::response(&inputs.args), "\"-ObjC\"\n");
+    for changed in [
+        cached.replace("__entitlements", "__other"),
+        cached.replace("-ObjC", "-force_load"),
+    ] {
+        assert!(check_runner_script(&changed, &inputs).is_err());
+    }
 }
 
 #[test]
