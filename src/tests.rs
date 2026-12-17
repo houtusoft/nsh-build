@@ -37,7 +37,8 @@ fn init_never_overwrites_native_files() {
         project::init(root, os, "0.9.0").unwrap();
         let index: serde_json::Value =
             serde_json::from_slice(&fs::read(dest.join("nsh/manifest.json")).unwrap()).unwrap();
-        assert_eq!(index["templateVersion"], 2);
+        assert_eq!(index["templateVersion"], 3);
+        assert_eq!(index["nativeProtocol"], 2);
         assert!(!index["managedFiles"].as_object().unwrap().is_empty());
         let file = dest.join(if os == Platform::Ios {
             "Example.xcodeproj/project.pbxproj"
@@ -294,4 +295,190 @@ fn android_gradle_root_may_have_a_different_absolute_spelling() {
         )
         .is_err()
     );
+}
+
+use host::{HostKind, HostLayout};
+
+fn app_config(root: &Path, build: u64) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(
+        root.join("nsh.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "name":"示例","id":"org.example.app","version":"1.2.0","build":build,"rust":"."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+fn managed_layout(root: &Path, platform: Platform) -> HostLayout {
+    HostLayout::resolve_with_version(root, platform, HostKind::Managed, "nsh 0.9.0 (aaaa)").unwrap()
+}
+
+#[test]
+fn managed_render_roundtrip() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("工作 区/应用 A");
+    let other = t.path().join("工作 区/应用 B");
+    app_config(&root, 1);
+    app_config(&other, 1);
+    for os in [Platform::Android, Platform::Ios] {
+        let layout = managed_layout(&root, os);
+        assert!(!layout.host_root.exists());
+        let key = layout.host_root.file_name().unwrap();
+        assert_eq!(key.len(), 64);
+        assert_ne!(
+            key,
+            managed_layout(&other, os).host_root.file_name().unwrap()
+        );
+        assert_ne!(
+            layout.host_root,
+            HostLayout::resolve_with_version(&root, os, HostKind::Managed, "nsh 0.9.0 (bbbb)")
+                .unwrap()
+                .host_root
+        );
+        layout.materialize().unwrap();
+        let dir = layout.project_dir();
+        let wrapper = dir.join(if os == Platform::Android {
+            "gradlew"
+        } else {
+            "nsh/build.sh"
+        });
+        let time = wrapper.metadata().unwrap().modified().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(wrapper.metadata().unwrap().permissions().mode() & 0o111, 0);
+        }
+        fs::write(dir.join("user"), "keep").unwrap();
+        fs::write(root.join("lib.rs"), "// edit").unwrap();
+        let next = managed_layout(&root, os);
+        assert_eq!(next.host_root, layout.host_root);
+        next.materialize().unwrap();
+        assert_eq!(wrapper.metadata().unwrap().modified().unwrap(), time);
+        assert_eq!(fs::read(dir.join("user")).unwrap(), b"keep");
+        app_config(&root, 2);
+        let new = managed_layout(&root, os);
+        assert_ne!(new.host_root, layout.host_root);
+        new.materialize().unwrap();
+        assert!(wrapper.is_file());
+        app_config(&root, 1);
+    }
+    assert!(!root.join("platform").exists());
+}
+
+#[test]
+fn managed_corrupt_marker() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    app_config(root, 1);
+    let layout = managed_layout(root, Platform::Android);
+    layout.materialize().unwrap();
+    let marker = layout.host_root.join("owner.json");
+    let original = fs::read(&marker).unwrap();
+    fs::remove_file(&marker).unwrap();
+    assert!(layout.materialize().is_err());
+    fs::write(&marker, b"{}").unwrap();
+    assert!(layout.materialize().is_err());
+    assert_eq!(fs::read(&marker).unwrap(), b"{}");
+    fs::write(marker, original).unwrap();
+    let wrapper = layout.project_dir().join("gradlew");
+    fs::write(&wrapper, b"custom").unwrap();
+    assert!(layout.materialize().is_err());
+    assert_eq!(fs::read(&wrapper).unwrap(), b"custom");
+    #[cfg(unix)]
+    {
+        let other = tempfile::tempdir().unwrap();
+        app_config(other.path(), 1);
+        std::os::unix::fs::symlink(root.join(".nsh"), other.path().join(".nsh")).unwrap();
+        assert!(
+            HostLayout::resolve_with_version(
+                other.path(),
+                Platform::Ios,
+                HostKind::Managed,
+                "nsh 0.9.0"
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn managed_parallel_creation() {
+    let t = tempfile::tempdir().unwrap();
+    app_config(t.path(), 1);
+    let layout = managed_layout(t.path(), Platform::Ios);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let _lock = platform_lock(&layout.app_root, layout.platform).unwrap();
+                layout.materialize().unwrap();
+            });
+        }
+    });
+    assert_eq!(
+        fs::read_dir(layout.host_root.parent().unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(
+        layout
+            .project_dir()
+            .join("示例.xcodeproj/project.pbxproj")
+            .exists()
+    );
+    fs::create_dir_all(t.path().join("platform/ios")).unwrap();
+    assert!(layout.materialize().is_err());
+}
+
+#[test]
+fn managed_id_suffix_and_placeholders_are_applied_once() {
+    let t = tempfile::tempdir().unwrap();
+    let id = "org.nsh.template.user.nshdebug";
+    let root = t.path();
+    fs::write(
+        root.join("nsh.json"),
+        serde_json::json!({"name":"Demo","id":id,"version":"1.0.0","build":2}).to_string(),
+    )
+    .unwrap();
+    let layout = managed_layout(root, Platform::Ios);
+    layout.materialize().unwrap();
+    let pbx =
+        fs::read_to_string(layout.project_dir().join("Demo.xcodeproj/project.pbxproj")).unwrap();
+    assert_eq!(
+        pbx.matches("PRODUCT_BUNDLE_IDENTIFIER = org.nsh.template.user.nshdebug;")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn template2_remains_owned_even_after_script_edit() {
+    let t = tempfile::tempdir().unwrap();
+    for (os, script, content) in [
+        (
+            Platform::Android,
+            "mobile.gradle",
+            include_bytes!("../tests/fixtures/template2/mobile.gradle").as_slice(),
+        ),
+        (
+            Platform::Ios,
+            "build.sh",
+            include_bytes!("../tests/fixtures/template2/build.sh").as_slice(),
+        ),
+    ] {
+        let dir = t.path().join("platform").join(os.name()).join("nsh");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(script), content).unwrap();
+        let index = serde_json::json!({"nativeProtocol":1,"nshVersion":"0.9.0","templateVersion":2,"managedFiles":{format!("nsh/{script}"):project::hash(content)}});
+        fs::write(dir.join("manifest.json"), index.to_string()).unwrap();
+        let layout = HostLayout::resolve(t.path(), os, HostKind::Owned).unwrap();
+        assert_eq!(layout.manifest().unwrap().native_protocol, 1);
+        let edited = [content, b"\n"].concat();
+        fs::write(dir.join(script), &edited).unwrap();
+        assert!(layout.check("0.9.0").is_ok());
+        assert_eq!(fs::read(dir.join(script)).unwrap(), edited);
+        assert!(layout.manifest().unwrap().capabilities.is_empty());
+    }
 }

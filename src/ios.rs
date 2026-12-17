@@ -1,6 +1,7 @@
 use crate::{
-    MobileOptions, checked,
+    MobileOptions, Platform, checked,
     devices::{self, Device},
+    host::{self, HostKind, HostLayout},
     one_file, output, progress,
 };
 use anyhow::{Context, Result, ensure};
@@ -21,11 +22,11 @@ pub(crate) fn list() -> Result<Vec<Device>> {
     devices::ios(&phones, &sims)
 }
 
-fn xcode(root: &Path, configuration: &str, destination: &str) -> Result<Command> {
-    let project = one_file(&root.join("platform/ios"), "xcodeproj")?;
+fn xcode(layout: &HostLayout, configuration: &str, destination: &str) -> Result<Command> {
+    let project = one_file(&layout.project_dir(), "xcodeproj")?;
     let scheme = project.file_stem().context("找不到共享方案")?;
     let mut cmd = Command::new("xcodebuild");
-    cmd.current_dir(root)
+    cmd.current_dir(&layout.host_root)
         .arg("-project")
         .arg(&project)
         .arg("-scheme")
@@ -37,7 +38,8 @@ fn xcode(root: &Path, configuration: &str, destination: &str) -> Result<Command>
             destination,
             "-derivedDataPath",
         ])
-        .arg(root.join("target/mobile/ios"))
+        .arg(layout.derived_data())
+        .arg(format!("NSH_APP_ROOT={}", layout.app_root.display()))
         .arg("-disableAutomaticPackageResolution");
     if let Ok(team) = env::var("NSH_IOS_TEAM") {
         cmd.arg(format!("DEVELOPMENT_TEAM={team}"));
@@ -111,16 +113,21 @@ fn run_xcode(name: &str, mut cmd: Command, verbose: bool) -> Result<()> {
     progress::stream(name, cmd, verbose)
 }
 
-fn app(root: &Path, configuration: &str, sdk: &str) -> Result<PathBuf> {
+fn app_path(layout: &HostLayout, configuration: &str, sdk: &str) -> Result<PathBuf> {
     one_file(
-        &root.join(format!(
-            "target/mobile/ios/Build/Products/{configuration}-{sdk}"
-        )),
+        &layout
+            .derived_data()
+            .join(format!("Build/Products/{configuration}-{sdk}")),
         "app",
     )
 }
 
-fn build_app(root: &Path, device: Option<&Device>, mode: &str, verbose: bool) -> Result<PathBuf> {
+fn build_app(
+    layout: &HostLayout,
+    device: Option<&Device>,
+    mode: &str,
+    verbose: bool,
+) -> Result<PathBuf> {
     if let Some(device) = device.filter(|d| d.simulator) {
         let mut boot = Command::new("xcrun");
         boot.args(["simctl", "bootstatus", &device.id, "-b"]);
@@ -143,14 +150,14 @@ fn build_app(root: &Path, device: Option<&Device>, mode: &str, verbose: bool) ->
     }
     let destination =
         device.map_or_else(|| "generic/platform=iOS".into(), |d| format!("id={}", d.id));
-    let mut build = xcode(root, mode, &destination)?;
+    let mut build = xcode(layout, mode, &destination)?;
     if device.is_some_and(|d| d.simulator) {
         build.arg("ONLY_ACTIVE_ARCH=YES");
     }
     build.arg("build");
     run_xcode(&format!("Xcode · 构建 {mode}"), build, verbose)?;
-    app(
-        root,
+    app_path(
+        layout,
         mode,
         if device.is_some_and(|d| d.simulator) {
             "iphonesimulator"
@@ -160,12 +167,33 @@ fn build_app(root: &Path, device: Option<&Device>, mode: &str, verbose: bool) ->
     )
 }
 
-fn install(path: &Path, device: &Device, verbose: bool) -> Result<String> {
-    let id = output(
-        Command::new("plutil")
-            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-            .arg(path.join("Info.plist")),
-    )?;
+fn verify_app(layout: &HostLayout, path: &Path) -> Result<String> {
+    if layout.kind == HostKind::Managed {
+        host::no_links(&layout.app_root, &path.join("Info.plist"))?;
+    }
+    let field = |key| {
+        output(
+            Command::new("plutil")
+                .args(["-extract", key, "raw", "-o", "-"])
+                .arg(path.join("Info.plist")),
+        )
+    };
+    let id = field("CFBundleIdentifier")?;
+    if layout.kind == HostKind::Managed {
+        let assets = path.join("nsh/app.json");
+        host::no_links(&layout.app_root, &assets)?;
+        layout.verify_identity(
+            &id,
+            &field("CFBundleShortVersionString")?,
+            &field("CFBundleVersion")?,
+            &serde_json::from_slice(&fs::read(assets)?)?,
+        )?;
+    }
+    Ok(id)
+}
+
+fn install(layout: &HostLayout, path: &Path, device: &Device, verbose: bool) -> Result<String> {
+    let id = verify_app(layout, path)?;
     let mut install = Command::new("xcrun");
     if device.simulator {
         install.args(["simctl", "install", &device.id]);
@@ -190,14 +218,14 @@ fn install(path: &Path, device: &Device, verbose: bool) -> Result<String> {
 }
 
 pub(crate) fn dev(
-    root: &Path,
+    layout: &HostLayout,
     device: &Device,
     options: MobileOptions,
     lock: fs::File,
     _allow_exec: bool,
 ) -> Result<()> {
-    let path = build_app(root, Some(device), "Debug", options.verbose)?;
-    let id = install(&path, device, options.verbose)?;
+    let path = build_app(layout, Some(device), "Debug", options.verbose)?;
+    let id = install(layout, &path, device, options.verbose)?;
     let mut launch = Command::new("xcrun");
     if device.simulator {
         launch.env("SIMCTL_CHILD_NSH_DEVELOPMENT", "1").args([
@@ -294,15 +322,16 @@ pub(crate) fn release(
     device: Option<&Device>,
     verbose: bool,
 ) -> Result<()> {
+    let layout = HostLayout::resolve(root, Platform::Ios, HostKind::Owned)?;
     if !package {
-        let path = build_app(root, device, "Release", verbose)?;
+        let path = build_app(&layout, device, "Release", verbose)?;
         println!("已构建 {}", path.display());
         if let Some(device) = device {
-            install(&path, device, verbose)?;
+            install(&layout, &path, device, verbose)?;
         }
         return Ok(());
     }
-    let mut cmd = xcode(root, "Release", "generic/platform=iOS")?;
+    let mut cmd = xcode(&layout, "Release", "generic/platform=iOS")?;
     let plist = env::var_os("NSH_IOS_EXPORT_OPTIONS")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("platform/ios/ExportOptions.plist"));
@@ -342,5 +371,24 @@ pub(crate) fn release(
         dest.join(name).display(),
         dest.join("App.xcarchive/dSYMs").display()
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要 NSH_TEST_APP、NSH_BUILD_BIN 和 Xcode，无安装"]
+fn managed_simulator_debug() -> Result<()> {
+    let app = PathBuf::from(env::var_os("NSH_TEST_APP").context("请指定测试应用")?);
+    let layout = HostLayout::resolve(&app, Platform::Ios, HostKind::Managed)?;
+    let _lock = crate::platform_lock(&layout.app_root, layout.platform)?;
+    layout.materialize()?;
+    let mut cmd = xcode(&layout, "Debug", "generic/platform=iOS Simulator")?;
+    cmd.arg("CODE_SIGNING_ALLOWED=NO")
+        .arg(format!("NSH_BUILD_BIN={}", env::var("NSH_BUILD_BIN")?))
+        .arg("build");
+    checked(&mut cmd)?;
+    let path = app_path(&layout, "Debug", "iphonesimulator")?;
+    println!("{} · {}", verify_app(&layout, &path)?, path.display());
+    ensure!(!app.join("platform/ios").exists(), "不应生成自有工程");
     Ok(())
 }

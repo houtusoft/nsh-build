@@ -1,4 +1,8 @@
-use crate::{Platform, desktop, doctor, nsh, project};
+use crate::{
+    Platform, desktop, doctor,
+    host::{HostKind, HostLayout},
+    nsh, project,
+};
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
@@ -20,7 +24,7 @@ struct TargetArgs {
 enum Action {
     /// 在空目录初始化移动端工程
     Init { platform: Platform },
-    /// 运行桌面应用或选择移动设备启动 Debug 并跟随日志。移动端可加 --verbose、--no-logs
+    /// 运行桌面应用或选择移动设备启动 Debug 并跟随日志。移动端可加 --managed、--verbose、--no-logs
     #[command(alias = "run")]
     Dev(TargetArgs),
     /// 构建 Release 应用。移动端在交互终端选择设备并安装，可加 --no-install、--verbose
@@ -28,7 +32,14 @@ enum Action {
     /// 导出安装包和调试符号。移动端无需设备，可加 --verbose
     Package(TargetArgs),
     /// 检查指定平台或当前已接入的平台
-    Doctor { target: Option<String> },
+    Doctor {
+        target: Option<String>,
+        /// 只读检查 ios 或 android 的托管 Debug 环境
+        #[arg(long)]
+        managed: bool,
+    },
+    /// 按目标检查原生依赖，可能运行 Cargo 描述构建，不安装应用
+    Inspect(nsh::inspect::Inspect),
     #[command(hide = true)]
     Native(nsh::Native),
 }
@@ -46,7 +57,10 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
     let root = project::resolve_root(&std::env::current_dir()?, args.project_root.as_deref())?;
     match args.action {
         Action::Init { platform } => project::init(&root, platform, &crate::nsh_version()?)?,
-        Action::Doctor { target } => doctor::check(&root, target.as_deref())?,
+        Action::Doctor { target, managed } => {
+            doctor::check(&root, target.as_deref(), HostKind::from_managed(managed))?
+        }
+        Action::Inspect(options) => return options.run(&root),
         Action::Native(options) => nsh::compile(&root, &options)?,
         action => {
             let (verb, params) = match action {
@@ -76,11 +90,17 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
             };
             if !explicit_forward && rest.first().is_some_and(|s| s == "--") {
                 rest = &rest[1..];
-            } else if !explicit_forward && rest.first().is_some_and(|s| s == "--help" || s == "-h")
+            } else if !explicit_forward
+                && (rest.first().is_some_and(|s| s == "--help" || s == "-h")
+                    || (mobile(target).is_some()
+                        && rest.iter().any(|s| s == "--help" || s == "-h")))
             {
                 if let Some(os) = mobile(target) {
                     let (flag, help) = match verb {
-                        "dev" => (" [--no-logs]", "  --no-logs  启动后退出，不跟随应用日志"),
+                        "dev" => (
+                            " [--managed] [--no-logs]",
+                            "  --managed  仅在缓存中生成 Debug 宿主，要求目标平台无自有工程\n  --no-logs  启动后退出，不跟随应用日志",
+                        ),
                         "build" => (
                             " [--no-install]",
                             "  --no-install  仅构建 Release，不选设备和安装。非交互环境默认启用",
@@ -106,12 +126,17 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                     !opts.no_install || verb == "build",
                     "--no-install 仅用于 build"
                 );
-                let info = project::check(&root, os, &crate::nsh_version()?)?;
+                ensure!(
+                    !opts.managed || verb == "dev",
+                    "--managed 仅支持移动端 Debug，请使用 dev 或 run"
+                );
+                let layout = HostLayout::resolve(&root, os, HostKind::from_managed(opts.managed))?;
+                let info = layout.check(&crate::nsh_version()?)?;
                 if opts.verbose {
                     println!("{info}");
                 }
                 if verb == "dev" {
-                    crate::dev_with_options(&root, os, opts, allow_exec)?;
+                    crate::dev_with_options(&layout, opts, allow_exec)?;
                 } else {
                     crate::build_with_options(&root, os, verb == "package", opts)?;
                 }

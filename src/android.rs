@@ -1,6 +1,7 @@
 use crate::{
-    MobileOptions,
+    MobileOptions, Platform,
     devices::{self, Device},
+    host::{self, HostKind, HostLayout},
     nsh, one_file, output, progress,
 };
 use anyhow::{Context, Result, ensure};
@@ -34,24 +35,29 @@ pub(crate) fn list() -> Result<Vec<Device>> {
     Ok(devices::android(&data))
 }
 
-fn gradle(root: &Path) -> Result<Command> {
-    let project = root.join("platform/android");
+fn gradle(layout: &HostLayout) -> Result<Command> {
+    let project = layout.project_dir();
     let mut cmd = Command::new(project.join(if cfg!(windows) {
         "gradlew.bat"
     } else {
         "gradlew"
     }));
-    cmd.env("NSH_BUILD_BIN", env::current_exe()?)
-        .env("CARGO_TERM_COLOR", progress::cargo_color())
+    #[cfg(not(test))]
+    cmd.env("NSH_BUILD_BIN", env::current_exe()?);
+    #[cfg(test)]
+    cmd.env("NSH_BUILD_BIN", env::var("NSH_BUILD_BIN")?);
+    cmd.env("CARGO_TERM_COLOR", progress::cargo_color())
         .current_dir(project)
+        .arg(format!("-Pnsh.appRoot={}", layout.app_root.display()))
         .args(["--console=plain", "--max-workers=4"]);
     Ok(cmd)
 }
 
-fn apk(root: &Path, mode: &str) -> Result<(PathBuf, String)> {
-    let dir = root
-        .join("platform/android/app/build/outputs/apk")
-        .join(mode);
+fn apk(layout: &HostLayout, mode: &str) -> Result<(PathBuf, String)> {
+    let dir = layout.android_outputs().join("apk").join(mode);
+    if layout.kind == HostKind::Managed {
+        host::no_links(&layout.app_root, &dir.join("output-metadata.json"))?;
+    }
     let meta: Value = serde_json::from_slice(&fs::read(dir.join("output-metadata.json"))?)?;
     let app_id = meta["applicationId"].as_str().context("APK 缺少应用 ID")?;
     let files = meta["elements"].as_array().context("缺少 APK 产物")?;
@@ -60,7 +66,15 @@ fn apk(root: &Path, mode: &str) -> Result<(PathBuf, String)> {
         "请选择单个通用 APK，当前生成了 {} 个产物",
         files.len()
     );
-    let file = dir.join(files[0]["outputFile"].as_str().context("APK 缺少文件名")?);
+    let name = files[0]["outputFile"].as_str().context("APK 缺少文件名")?;
+    ensure!(
+        Path::new(name).file_name() == Some(name.as_ref()) && name.ends_with(".apk"),
+        "无效的 APK 文件名"
+    );
+    let file = dir.join(name);
+    if layout.kind == HostKind::Managed {
+        host::no_links(&layout.app_root, &file)?;
+    }
     ensure!(file.is_file(), "{} 不存在", file.display());
     Ok((file, app_id.into()))
 }
@@ -99,8 +113,87 @@ fn startup_log(device: &Device, id: &str, since: &str) -> Option<String> {
     (!log.is_empty()).then_some(log)
 }
 
+fn aapt2() -> Command {
+    let tool = if cfg!(windows) { "aapt2.exe" } else { "aapt2" };
+    for sdk in ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .into_iter()
+        .filter_map(env::var_os)
+    {
+        let Ok(versions) = fs::read_dir(PathBuf::from(sdk).join("build-tools")) else {
+            continue;
+        };
+        let latest = versions
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path().join(tool);
+                let version = entry
+                    .file_name()
+                    .to_str()?
+                    .split('.')
+                    .map(str::parse::<u32>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                path.is_file().then_some((version, path))
+            })
+            .max();
+        if let Some((_, path)) = latest {
+            return Command::new(path);
+        }
+    }
+    Command::new(tool)
+}
+
+fn build_debug(layout: &HostLayout, abi: &str, verbose: bool) -> Result<(PathBuf, String)> {
+    nsh::abi(abi)?;
+    let mut build = gradle(layout)?;
+    build
+        .arg(":app:assembleDebug")
+        .arg(format!("-Pnsh.devAbi={abi}"));
+    progress::stream(&format!("Gradle · 构建 Debug ({abi})"), build, verbose)?;
+    let (file, id) = apk(layout, "debug")?;
+    if layout.kind == HostKind::Managed {
+        // Gradle 输出清单可能仍指向上一次构建的 APK，安装前再直接检查包内 Manifest。
+        let badging = output(aapt2().args(["dump", "badging"]).arg(&file))
+            .context("无法读取 APK 身份，请检查 Android SDK Build Tools 的 aapt2")?;
+        let package = badging
+            .lines()
+            .find_map(|line| line.strip_prefix("package: "))
+            .context("aapt2 未返回 APK 身份")?;
+        let field = |key: &str| {
+            package
+                .split_ascii_whitespace()
+                .find_map(|item| {
+                    let (name, value) = item.split_once('=')?;
+                    if name != key {
+                        return None;
+                    }
+                    value.strip_prefix('\'')?.strip_suffix('\'')
+                })
+                .with_context(|| format!("APK 身份缺少 {key}"))
+        };
+        ensure!(field("name")? == id, "APK 身份与 Gradle 产物清单不一致");
+        let mut apk = zip::ZipArchive::new(fs::File::open(&file)?)?;
+        layout.verify_identity(
+            &id,
+            field("versionName")?,
+            field("versionCode")?,
+            &serde_json::from_reader(apk.by_name("assets/nsh/app.json")?)?,
+        )?;
+        let lib = format!("lib/{abi}/libnsh.so");
+        ensure!(apk.by_name(&lib)?.size() > 0, "APK 缺少 {lib}");
+        for name in apk.file_names() {
+            let name = name?;
+            ensure!(
+                !name.ends_with("/libnsh.so") || name == lib,
+                "APK 与设备 ABI 不一致"
+            );
+        }
+    }
+    Ok((file, id))
+}
+
 pub(crate) fn dev(
-    root: &Path,
+    layout: &HostLayout,
     device: &Device,
     options: MobileOptions,
     lock: fs::File,
@@ -113,17 +206,7 @@ pub(crate) fn dev(
     let abi = progress::phase("读取设备架构", || {
         output(target().args(["shell", "getprop", "ro.product.cpu.abi"]))
     })?;
-    nsh::abi(&abi)?;
-    let mut build = gradle(root)?;
-    build
-        .arg(":app:assembleDebug")
-        .arg(format!("-Pnsh.devAbi={abi}"));
-    progress::stream(
-        &format!("Gradle · 构建 Debug ({abi})"),
-        build,
-        options.verbose,
-    )?;
-    let (file, id) = apk(root, "debug")?;
+    let (file, id) = build_debug(layout, &abi, options.verbose)?;
     install(device, &file, &id, options.verbose)?;
     let component = format!("{id}/com.longbridge.nsh.AppActivity");
     // 使用设备时间回放本次冷启动的日志，避免清空设备上已有的日志。
@@ -205,7 +288,8 @@ pub(crate) fn release(
         );
         eprintln!("注意：Release 使用本机开发签名，仅供本地验收，不可上架。");
     }
-    let mut cmd = gradle(root)?;
+    let layout = HostLayout::resolve(root, Platform::Android, HostKind::Owned)?;
+    let mut cmd = gradle(&layout)?;
     cmd.arg(":app:assembleRelease");
     if package {
         cmd.arg(":app:bundleRelease");
@@ -219,13 +303,13 @@ pub(crate) fn release(
         cmd,
         verbose,
     )?;
-    let (file, id) = apk(root, "release")?;
+    let (file, id) = apk(&layout, "release")?;
     println!("已构建 {id} · {}", file.display());
     if let Some(device) = device {
         install(device, &file, &id, verbose)?;
     }
     if package {
-        let outputs = root.join("platform/android/app/build/outputs");
+        let outputs = layout.android_outputs();
         let bundle = one_file(&outputs.join("bundle/release"), "aab")?;
         let dest = root
             .join("dist/android")
@@ -244,5 +328,19 @@ pub(crate) fn release(
         crate::publish(stage.path(), &dest)?;
         println!("APK、AAB 和调试符号已导出至 {}", dest.display());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要 NSH_TEST_APP、NSH_BUILD_BIN 和 Android SDK，无安装"]
+fn managed_android_debug() -> Result<()> {
+    let app = PathBuf::from(env::var_os("NSH_TEST_APP").context("请指定测试应用")?);
+    let layout = HostLayout::resolve(&app, Platform::Android, HostKind::Managed)?;
+    let _lock = crate::platform_lock(&layout.app_root, layout.platform)?;
+    layout.materialize()?;
+    let (apk, id) = build_debug(&layout, "arm64-v8a", true)?;
+    println!("{id} · {}", apk.display());
+    ensure!(!app.join("platform/android").exists(), "不应生成自有工程");
     Ok(())
 }

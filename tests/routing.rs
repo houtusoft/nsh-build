@@ -118,7 +118,7 @@ fn native_protocol_mismatch_preserves_output() {
     assert!(!t.path().join(".nsh").exists());
 }
 #[test]
-fn explicit_ios_callback_and_invalid_override() {
+fn managed_callbacks_use_app_root() {
     let (t, mut cli) = fixture();
     let root = t.path();
     assert!(cli.args(["init", "ios"]).output().unwrap().status.success());
@@ -138,6 +138,15 @@ fn explicit_ios_callback_and_invalid_override() {
         .env("PLATFORM_NAME", "iphonesimulator")
         .env("ARCHS", "arm64")
         .env("DERIVED_FILE_DIR", root)
+        .env("INFOPLIST_FILE", root.join("NshMobile/Info.plist"))
+        .env(
+            "CODE_SIGN_ENTITLEMENTS",
+            root.join("NshMobile/App.entitlements"),
+        )
+        .env(
+            "OTHER_LDFLAGS",
+            format!("@{}/NshMobile/link.rsp", root.display()),
+        )
         .env("TMPDIR", root);
     for name in [
         "USER",
@@ -150,6 +159,29 @@ fn explicit_ios_callback_and_invalid_override() {
         sh.env(name, "placeholder");
     }
     assert_eq!(sh.output().unwrap().status.code(), Some(39));
+    assert!(
+        fs::read_to_string(root.join("record"))
+            .unwrap()
+            .contains("native\nios\n--protocol\n2\n--host-root\n")
+    );
+    let app = root.join("应用 根");
+    fs::create_dir(&app).unwrap();
+    assert_eq!(
+        sh.env("NSH_APP_ROOT", &app).output().unwrap().status.code(),
+        Some(39)
+    );
+    let args = fs::read_to_string(root.join("record")).unwrap();
+    assert_eq!(args.lines().nth(1), app.to_str());
+    assert_eq!(args.lines().nth(7), root.canonicalize().unwrap().to_str());
+    let mut legacy = Command::new("sh");
+    legacy.arg(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/template2/build.sh"
+    ));
+    for (key, val) in sh.get_envs() {
+        legacy.env(key, val.unwrap());
+    }
+    assert_eq!(legacy.output().unwrap().status.code(), Some(39));
     assert!(
         fs::read_to_string(root.join("record"))
             .unwrap()
@@ -480,4 +512,384 @@ fn selected_simulator_builds_only_its_active_architecture() {
             && String::from_utf8_lossy(&out.stdout).contains(&format!("simulator console {pid}")),
         "{out:?}"
     );
+}
+
+fn fake_tool(root: &std::path::Path, name: &str, script: &str) {
+    let path = root.join(name);
+    fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn managed_fixture() -> (tempfile::TempDir, Command) {
+    let (t, mut cli) = fixture();
+    let root = t.path();
+    cli.env_remove("ANDROID_HOME")
+        .env_remove("ANDROID_SDK_ROOT")
+        .env("RECORD", root);
+    fake_tool(
+        root,
+        "rustup",
+        "printf '%s\\n' aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-linux-android armv7-linux-androideabi x86_64-linux-android",
+    );
+    fake_tool(root, "java", "exit 0");
+    fake_tool(
+        root,
+        "xcodebuild",
+        r#"if [ "$1" = -version ]; then exit 0; fi
+printf '%s\n' "$PWD" "$@" > "$RECORD/build"
+echo 'signing failed' >&2
+exit 65"#,
+    );
+    fake_tool(
+        root,
+        "adb",
+        r#"case "$*" in
+        'devices -l') echo 'A device model:Pixel';;
+        'version') exit 0;;
+        '-s A shell getprop '*) echo arm64-v8a;;
+        *) touch "$RECORD/install"; exit 9;; esac"#,
+    );
+    fake_tool(
+        root,
+        "xcrun",
+        r#"case "$*" in
+        'simctl list devices available --json') echo '{"devices":{}}';;
+        'xcdevice list --timeout 2') echo '[{"platform":"com.apple.platform.iphoneos","available":true,"simulator":false,"identifier":"A","name":"Phone"}]';;
+        *) touch "$RECORD/install"; exit 9;; esac"#,
+    );
+    (t, cli)
+}
+
+#[test]
+fn managed_route_matrix() {
+    for (args, success, expected) in [
+        ("dev ios --help", true, "--managed"),
+        ("run android --managed --help", true, "--no-logs"),
+        ("doctor ios --managed", true, ".nsh/mobile/hosts/ios"),
+        (
+            "--project-root .. doctor android --managed",
+            true,
+            ".nsh/mobile/hosts/android",
+        ),
+        ("dev ios --managed --no-logs --verbose", false, "未安装应用"),
+        ("run android --verbose --managed", false, "未安装应用"),
+        ("dev android", false, "--managed"),
+        ("doctor --managed", false, "ios"),
+        ("doctor linux --managed", false, "android"),
+        ("build ios --managed", false, "Debug"),
+        ("package android --managed", false, "Debug"),
+        ("init ios --managed", false, "--managed"),
+        (
+            "dev mac -- --managed",
+            false,
+            "run --target macos --managed",
+        ),
+    ] {
+        let (t, mut cli) = managed_fixture();
+        let out = cli.args(args.split_whitespace()).output().unwrap();
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.status.success() == success && log.contains(expected),
+            "{args}: {out:?}"
+        );
+        for dir in ["platform", ".nsh", "target", "build", "install"] {
+            assert!(!t.path().join(dir).exists(), "{args}: {dir}");
+        }
+    }
+}
+
+#[test]
+fn managed_conflict_preserves_source() {
+    use std::os::unix::fs::symlink;
+    for case in [
+        "empty", "file", "broken", "symlink", "parent", "other", "owned",
+    ] {
+        let (t, mut cli) = managed_fixture();
+        let parent = t.path().join("platform");
+        let path = parent.join("ios");
+        fs::create_dir(&parent).unwrap();
+        match case {
+            "empty" => fs::create_dir(&path).unwrap(),
+            "file" => fs::write(&path, "user").unwrap(),
+            "broken" => fs::create_dir_all(path.join("nsh")).unwrap(),
+            "symlink" => symlink("missing", &path).unwrap(),
+            "parent" => {
+                fs::remove_dir(&parent).unwrap();
+                symlink("sub", &parent).unwrap()
+            }
+            "other" => fs::create_dir(parent.join("android")).unwrap(),
+            _ => {
+                assert!(cli.args(["init", "ios"]).output().unwrap().status.success());
+                let mut new = Command::new(cli.get_program());
+                new.current_dir(t.path())
+                    .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()));
+                cli = new;
+            }
+        }
+        let out = cli.args(["doctor", "ios", "--managed"]).output().unwrap();
+        if case == "other" {
+            assert!(out.status.success(), "{out:?}");
+            continue;
+        }
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("platform"),
+            "{case}: {out:?}"
+        );
+        if case == "file" {
+            assert_eq!(fs::read(path).unwrap(), b"user");
+        } else if case == "parent" {
+            assert!(parent.is_symlink())
+        } else {
+            assert!(path.symlink_metadata().is_ok())
+        }
+        assert!(!t.path().join(".nsh").exists());
+    }
+}
+
+fn managed_select(mut cli: Command, os: &str, input: &str) -> std::process::Output {
+    use std::{io::Write, process::Stdio};
+    let mut child = cli
+        .args(["dev", os, "--managed", "--no-logs", "--verbose"])
+        .env_remove("JAVA_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn managed_cancel_and_build_failure() {
+    for os in ["ios", "android"] {
+        for input in ["q\n", "1\n"] {
+            let (t, cli) = managed_fixture();
+            let root = t.path().canonicalize().unwrap();
+            fake_tool(
+                &root,
+                "java",
+                r#"printf '%s\n' "$PWD" "$@" > "$RECORD/build"
+echo 'gradle failed' >&2
+exit 1"#,
+            );
+            let out = managed_select(cli, os, input);
+            assert!(
+                !out.status.success()
+                    && !root.join("platform").exists()
+                    && !root.join("install").exists(),
+                "{out:?}"
+            );
+            if input == "q\n" {
+                assert!(String::from_utf8_lossy(&out.stderr).contains("已取消"));
+                assert!(!root.join("build").exists() && !root.join(".nsh").exists());
+                continue;
+            }
+            let args = fs::read_to_string(root.join("build")).unwrap_or_else(|_| panic!("{out:?}"));
+            let host = root.join(".nsh/mobile/hosts").join(os);
+            let host = fs::read_dir(host).unwrap().next().unwrap().unwrap().path();
+            let project = host.join("platform").join(os);
+            if os == "ios" {
+                assert!(
+                    args.contains(&format!("NSH_APP_ROOT={}\n", root.display()))
+                        && args.contains(&project.display().to_string()),
+                    "{args}"
+                );
+                assert!(args.contains(&format!(
+                    "target/mobile/managed/ios/{}",
+                    host.file_name().unwrap().to_string_lossy()
+                )));
+            } else {
+                assert!(
+                    args.starts_with(&project.display().to_string())
+                        && args.contains(&format!("-Pnsh.appRoot={}\n", root.display()))
+                        && args.contains("-Pnsh.devAbi=arm64-v8a"),
+                    "{args}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn managed_output_stays_in_host() {
+    let (t, cli) = managed_fixture();
+    let root = t.path().canonicalize().unwrap();
+    let out = managed_select(cli, "ios", "1\n");
+    assert!(root.join("build").exists(), "{out:?}");
+    let host = fs::read_dir(root.join(".nsh/mobile/hosts/ios"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let dir = root.join("wrong/DerivedSources/NshMobile");
+    for (protocol, host_root, expected) in [
+        ("1", &host, "协议"),
+        ("2", &root.join("sub"), "宿主"),
+        ("2", &host, "DerivedData"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_nsh_build"))
+            .current_dir(&root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args([
+                "native",
+                "ios",
+                "--arch",
+                "arm64",
+                "--mode",
+                "debug",
+                "--sdk",
+                "iphonesimulator",
+                "--version-name",
+                "1.0.0",
+                "--id",
+                "org.example.app.nshdebug",
+                "--build-number",
+                "1",
+                "--protocol",
+                protocol,
+                "--host-root",
+            ])
+            .arg(host_root)
+            .arg("--output-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+        assert!(!dir.exists() && !root.join(".nsh/mobile/ios/debug").exists());
+    }
+}
+
+#[test]
+fn managed_wrong_product_never_installs() {
+    let (t, cli) = managed_fixture();
+    let root = t.path();
+    fake_tool(
+        root,
+        "xcodebuild",
+        r#"while [ "$1" != "-derivedDataPath" ]; do shift; done
+dir="$2/Build/Products/Debug-iphoneos/Example.app"
+mkdir -p "$dir/nsh"
+echo '{"id":"org.example.app.nshdebug"}' > "$dir/nsh/app.json"
+touch "$dir/Info.plist""#,
+    );
+    fake_tool(root, "plutil", "echo com.wrong");
+    let out = managed_select(cli, "ios", "1\n");
+    assert!(
+        !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("身份"),
+        "{out:?}"
+    );
+    assert!(!root.join("install").exists());
+    let (t, cli) = managed_fixture();
+    fake_tool(
+        t.path(),
+        "java",
+        r#"mkdir -p app/build/outputs/apk/debug
+echo '{"applicationId":"org.example.app.nshdebug","elements":[{"outputFile":"../../../../../../../../../wrong.apk"}]}' > app/build/outputs/apk/debug/output-metadata.json"#,
+    );
+    let out = managed_select(cli, "android", "1\n");
+    assert!(
+        !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("APK 文件名"),
+        "{out:?}"
+    );
+    assert!(!t.path().join("install").exists());
+}
+
+fn check_managed_package(os: &str, id: &str, version: &str, build: &str, accepted: bool) {
+    use std::io::Write;
+    let (t, mut cli) = managed_fixture();
+    let root = t.path();
+    let dir = root.join(".nsh/mobile").join(os).join("debug");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("identity.json"), r#"{"name":"Example","id":"org.example.app.nshdebug","version":"1.0.0","build":1,"development":true}"#).unwrap();
+    cli.env("PRODUCT_ID", id)
+        .env("PRODUCT_VERSION", version)
+        .env("PRODUCT_BUILD", build);
+    if os == "ios" {
+        fake_tool(
+            root,
+            "xcodebuild",
+            r#"while [ "$1" != "-derivedDataPath" ]; do shift; done
+dir="$2/Build/Products/Debug-iphoneos/Example.app"
+mkdir -p "$dir/nsh"
+echo '{"id":"org.example.app.nshdebug"}' > "$dir/nsh/app.json"
+touch "$dir/Info.plist""#,
+        );
+        fake_tool(
+            root,
+            "plutil",
+            r#"case "$2" in
+    CFBundleIdentifier) echo "$PRODUCT_ID";;
+    CFBundleShortVersionString) echo "$PRODUCT_VERSION";;
+    CFBundleVersion) echo "$PRODUCT_BUILD";;
+    *) exit 2;; esac"#,
+        );
+    } else {
+        let mut apk = zip::ZipWriter::new(fs::File::create(root.join("app.apk")).unwrap());
+        for (file, contents) in [
+            (
+                "assets/nsh/app.json",
+                r#"{"id":"org.example.app.nshdebug"}"#,
+            ),
+            ("lib/arm64-v8a/libnsh.so", "example"),
+        ] {
+            apk.start_file(file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            apk.write_all(contents.as_bytes()).unwrap();
+        }
+        apk.finish().unwrap();
+        fake_tool(
+            root,
+            "java",
+            r#"dir=app/build/outputs/apk/debug
+mkdir -p "$dir"
+cp "$RECORD/app.apk" "$dir/app.apk"
+echo '{"applicationId":"org.example.app.nshdebug","elements":[{"outputFile":"app.apk","versionCode":1,"versionName":"1.0.0"}]}' > "$dir/output-metadata.json""#,
+        );
+        let sdk = root.join("sdk/build-tools/36.0.0");
+        fs::create_dir_all(&sdk).unwrap();
+        cli.env("ANDROID_HOME", root.join("sdk"));
+        fake_tool(
+            &sdk,
+            "aapt2",
+            r#"[ "$1" = dump ] && [ "$2" = badging ] && [ -f "$3" ] || exit 2
+echo "package: name='$PRODUCT_ID' versionCode='$PRODUCT_BUILD' versionName='$PRODUCT_VERSION' platformBuildVersionCode='36'""#,
+        );
+    }
+    let out = managed_select(cli, os, "1\n");
+    // 假安装工具写入记录后主动失败，用以区分被拒绝的产物和已通过校验的产物。
+    assert!(
+        !out.status.success() && root.join("install").exists() == accepted,
+        "{os} {id} {version} {build}: {out:?}"
+    );
+    if !accepted {
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("身份"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn managed_package_identity_before_install() {
+    for os in ["ios", "android"] {
+        let id = "org.example.app.nshdebug";
+        check_managed_package(os, id, "1.0.0", "1", true);
+        check_managed_package(os, id, "0.9.0", "1", false);
+        check_managed_package(os, id, "1.0.0", "2", false);
+        check_managed_package(os, "org.wrong.app", "1.0.0", "1", false);
+    }
 }

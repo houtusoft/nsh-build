@@ -16,11 +16,20 @@ cargo +nightly install --locked --git https://github.com/luoluoqixi/nsh_build.gi
 
 `nsh_build dev` 在本机转发 `nsh run`。`run` 是 dev 的别名。桌面 build 与 package 都运行 `nsh package --target <平台>`。支持 macos、windows、linux 及 mac、win 简写，实际打包能力取决于宿主。例子为 `nsh_build package linux -- --format deb`。移动端使用下方独立工程。
 
-模板 2 使用 native 协议 1。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配目前以 NSH 0.9.0 的 Rust standalone 工程为准。
+新建工程使用模板 3、native 协议 2。模板 2、协议 1 仍可构建无需新增原生字段的应用。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配目前以 NSH 0.9.0 的 Rust standalone 工程为准。
 
 ## 开始开发
 
-在包含 `nsh.json` 的应用根目录执行以下命令。已有原生工程时无需运行初始化。
+在包含 `nsh.json` 的应用根目录执行。没有对应平台工程时，可显式使用托管 Debug，无需运行 init。
+
+~~~sh
+nsh_build doctor ios --managed
+nsh_build dev ios --managed
+nsh_build dev android --managed
+nsh_build inspect android --managed --target aarch64-linux-android --json
+~~~
+
+托管工程保存在 `.nsh/mobile/hosts`。已有对应平台目录时会拒绝托管。需要自定义原生代码或发布时使用自有工程。已有自有工程可直接执行以下命令。
 
 ~~~bash
 nsh_build doctor
@@ -113,3 +122,14 @@ iOS 选择模拟器时 `<sdk>` 为 `iphonesimulator`，真机和纯构建时为 
 2. `platform/ios/nsh/build.sh` 和 `platform/android/nsh/mobile.gradle` 调用内部 `native` 子命令。它先执行 `nsh build`，取得 NSH 生成的组件入口和资源。移动端不依赖 NSH 自定义 target，也不会在 Debug 时执行 `nsh package`。
 3. [nsh.rs](src/nsh.rs) 从 `.nsh/rust-describe` 读取 NSH 0.9 的入口，写到 `.nsh/mobile/<平台>/<模式>`，再按原生工程的实际身份构建。iOS 链接 `staticlib`，Android 使用 `cdylib` 和 Cargo 解析出的同版本 Java 宿主。生成目录与 Cargo 的 `target/` 都可以重新构建，不需要手工编辑。
 4. 适配依赖 NSH 生成工程的内部结构。升级时重点检查入口格式、原生链接项、Java 宿主和资源布局。模板和正式工程分开维护，日常构建不会用模板替换原生源码。
+
+## 移动端文档
+
+- [宿主选择与迁移](docs/mobile-host-migration.md) 说明如何从模板 2 迁移并保留自有工程改动。
+- [原生声明与预检](docs/native-inputs.md) 列出字段、报告格式和限制。
+
+- [需求与验收](docs/mobile-requirements.md) 说明自有与托管两类宿主、官方打包字段和交付优先级。
+- [技术设计](docs/mobile-design.md) 说明应用根、缓存、模板协议、目标依赖图和平台构建时序。
+- [实施计划](docs/mobile-plan.md) 提供子 agent 的任务边界、测试及交接方式。
+
+完整验证范围和未覆盖项见[移动端验收记录](docs/mobile-acceptance.md)。

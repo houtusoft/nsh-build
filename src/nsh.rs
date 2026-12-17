@@ -1,7 +1,14 @@
 //! NSH 0.9 的移动端适配。只读 CLI 的生成目录，原生工程使用自己独立的入口副本。
-use crate::{Platform, checked, copy_dir, output, write_changed};
+mod inputs;
+pub(crate) mod inspect;
+use crate::{
+    Platform, checked, copy_dir,
+    host::{self, HostKind, HostLayout},
+    output, write_changed,
+};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, ValueEnum};
+use inputs::resolve_inputs;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -16,11 +23,25 @@ pub(crate) enum Mode {
     Release,
 }
 
+impl Mode {
+    fn profile(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release => "release",
+        }
+    }
+}
 #[derive(Args)]
 pub(crate) struct Native {
     platform: Platform,
     #[arg(long)]
     protocol: u32,
+    #[arg(long, conflicts_with = "fingerprint")]
+    prepare_only: bool,
+    #[arg(long)]
+    fingerprint: Option<String>,
+    #[arg(long)]
+    host_root: Option<PathBuf>,
     #[arg(long)]
     mode: Mode,
     #[arg(long)]
@@ -200,20 +221,24 @@ pub(crate) fn dev_packages(local: &[&str], lock: &str) -> Result<toml::Table> {
     Ok(packages)
 }
 
-fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Result<()> {
+fn cargo_metadata(command: &mut Command) -> Result<Value> {
+    let result = command.env("RUSTUP_TOOLCHAIN", "nightly").output()?;
+    ensure!(
+        result.status.success(),
+        "无法解析 Cargo 工作区，请检查 Cargo.toml 和锁文件"
+    );
+    Ok(serde_json::from_slice(&result.stdout)?)
+}
+
+fn prepare(
+    root: &Path,
+    platform: Platform,
+    mode: Mode,
+    identity: &Identity,
+    runner: &Path,
+    assets: &Path,
+) -> Result<()> {
     let config: Value = serde_json::from_slice(&fs::read(root.join("nsh.json"))?)?;
-    let identity = Identity {
-        id: options.id.clone(),
-        name: config["name"]
-            .as_str()
-            .context("nsh.json 缺少 name")?
-            .into(),
-        version: options.version_name.clone(),
-        build: options.build_number,
-        development: options.mode == Mode::Debug,
-    };
-    // 两个 IDE 可能同时启动，避免同时写 .nsh/rust-describe。
-    let _prepare = exclusive(&root.join(".nsh/mobile/prepare.lock"))?;
     let mut nsh = Command::new("nsh");
     nsh.current_dir(root)
         .arg("build")
@@ -221,7 +246,7 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
         .arg(assets)
         .env("RUSTUP_TOOLCHAIN", "nightly")
         .env("CARGO_TARGET_DIR", root.join("target"));
-    if options.mode == Mode::Release {
+    if mode == Mode::Release {
         nsh.arg("--release");
     }
     if cfg!(target_os = "macos") {
@@ -237,13 +262,15 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
         )
         .env_remove("IPHONEOS_DEPLOYMENT_TARGET");
     }
+    // stdout 留给 inspect 和 Gradle 的机器可读报告。
+    nsh.stdout(std::io::stderr());
     checked(&mut nsh)?;
     let workspace = root.join(".nsh/rust-describe");
-    let source = workspace.join(format!("rust-{}", options.platform.name()));
+    let source = workspace.join(format!("rust-{}", platform.name()));
     let mut manifest: toml::Table = fs::read_to_string(source.join("Cargo.toml"))
         .context("找不到 NSH 0.9 生成的移动端入口，请检查 CLI 和 rust/root 配置")?
         .parse()?;
-    let ios = options.platform == Platform::Ios;
+    let ios = platform == Platform::Ios;
     let name = if ios {
         "nsh_mobile_ios"
     } else {
@@ -260,7 +287,7 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
     );
     manifest.insert("lib".into(), lib.into());
     let lockfile = fs::read(workspace.join("Cargo.lock"))?;
-    if options.mode == Mode::Debug {
+    if mode == Mode::Debug {
         let crate_path = root.join(
             config["rust"]
                 .as_str()
@@ -276,7 +303,7 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
             "找不到 Rust 入口 {}",
             cargo_file.display()
         );
-        let metadata: Value = serde_json::from_str(&output(
+        let metadata = cargo_metadata(
             Command::new("cargo")
                 .current_dir(root)
                 .args([
@@ -286,7 +313,7 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
                     "--manifest-path",
                 ])
                 .arg(cargo_file),
-        )?)?;
+        )?;
         let local = metadata["packages"]
             .as_array()
             .context("无法读取工作区包名")?
@@ -301,7 +328,7 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
     }
     let mut code = root_source(
         &fs::read_to_string(source.join(if ios { "main.rs" } else { "lib.rs" }))?,
-        &identity,
+        identity,
     )?;
     if ios {
         ensure!(
@@ -318,10 +345,12 @@ fn prepare(root: &Path, options: &Native, runner: &Path, assets: &Path) -> Resul
         );
     }
     let build_script = fs::read_to_string(source.join("build.rs"))?;
-    ensure!(
-        !ios || !build_script.contains("println!(\"cargo:rustc-link-arg-bins="),
-        "请在 Xcode 工程中配置 iOS 原生链接参数"
-    );
+    // 已识别的可执行目标参数由最终链接消费，在 resolve_inputs 中与原脚本复核。
+    let build_script = if ios && inputs::bin_args(&build_script) {
+        "fn main() {}"
+    } else {
+        &build_script
+    };
     write_changed(&runner.join("Cargo.toml"), toml::to_string(&manifest)?)?;
     write_changed(&runner.join("lib.rs"), code)?;
     write_changed(&runner.join("build.rs"), build_script)?;
@@ -363,14 +392,14 @@ pub(crate) fn java_manifest(metadata: &Value) -> Result<&str> {
 }
 
 fn android_java(runner: &Path, triple: &str, dest: &Path) -> Result<()> {
-    let data = output(Command::new("cargo").current_dir(runner).args([
+    let metadata = cargo_metadata(Command::new("cargo").current_dir(runner).args([
         "metadata",
         "--format-version=1",
         "--filter-platform",
         triple,
         "--locked",
     ]))?;
-    let metadata: Value = serde_json::from_str(&data)?;
+
     let path = java_manifest(&metadata)?;
     let source = Path::new(path)
         .parent()
@@ -383,25 +412,101 @@ fn android_java(runner: &Path, triple: &str, dest: &Path) -> Result<()> {
     copy_dir(&source, dest)
 }
 
+impl Native {
+    fn layout(&self, root: &Path) -> Result<HostLayout> {
+        let kind = match (self.protocol, self.host_root.as_deref()) {
+            (1, None) => HostKind::Owned,
+            (2, Some(host)) => {
+                ensure!(
+                    host.is_absolute()
+                        && !host
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                    "无效的宿主路径"
+                );
+                HostKind::from_managed(host.canonicalize().context("找不到宿主目录")? != root)
+            }
+            _ => bail!(
+                "不支持的 native 协议 {} 或宿主参数不匹配，协议 2 需要 --host-root，协议 1 不接受该参数",
+                self.protocol
+            ),
+        };
+        if self.protocol == 1 {
+            ensure!(
+                !self.prepare_only && self.fingerprint.is_none(),
+                "协议 1 不支持预构建参数"
+            );
+        } else if self.platform == Platform::Ios {
+            ensure!(self.fingerprint.is_none(), "iOS 不接受 Gradle 指纹");
+        } else {
+            ensure!(
+                self.prepare_only || self.fingerprint.is_some(),
+                "Gradle 编译回调缺少预构建指纹"
+            );
+        }
+        let layout = HostLayout::resolve(root, self.platform, kind)?;
+        if let Some(host) = &self.host_root {
+            ensure!(
+                host.canonicalize()? == layout.host_root,
+                "宿主路径与应用或配置不匹配"
+            );
+        }
+        layout.validate()?;
+        ensure!(
+            layout.manifest()?.native_protocol == self.protocol,
+            "native 协议与宿主模板不一致"
+        );
+        if let Some(config) = layout.config() {
+            ensure!(self.mode == Mode::Debug, "托管模式仅支持 Debug");
+            ensure!(
+                self.id == config.debug_id()
+                    && self.version_name == config.version
+                    && self.build_number == config.build,
+                "回调身份与托管宿主不一致"
+            );
+            if self.platform == Platform::Ios {
+                ensure!(
+                    self.output_dir.starts_with(layout.derived_data()),
+                    "输出目录不属于本次托管 DerivedData"
+                );
+                host::no_links(root, &self.output_dir)?;
+            }
+            host::no_links(root, &root.join(".nsh/mobile/prepare.lock"))?;
+            host::no_links(root, &root.join(".nsh/rust-describe"))?;
+        }
+        Ok(layout)
+    }
+}
+
+fn check_runner(root: &Path, runner: &Path) -> Result<()> {
+    for file in [
+        "compile.lock",
+        "Cargo.toml",
+        "Cargo.lock",
+        "source.lock",
+        "lib.rs",
+        "build.rs",
+        "identity.json",
+    ] {
+        host::no_links(root, &runner.join(file))?;
+    }
+    host::no_links(root, &root.join(".nsh/mobile/prepare.lock"))?;
+    host::no_links(root, &root.join(".nsh/rust-describe"))?;
+    Ok(())
+}
+
 pub(crate) fn compile(root: &Path, options: &Native) -> Result<()> {
-    ensure!(
-        options.protocol == 1,
-        "不支持的 native 协议 {}，需要 1",
-        options.protocol
-    );
+    let layout = options.layout(root)?;
     let ios = options.platform == Platform::Ios;
-    let profile = if options.mode == Mode::Debug {
-        "debug"
-    } else {
-        "release"
-    };
+    let profile = options.mode.profile();
     let runner = root
         .join(".nsh/mobile")
         .join(options.platform.name())
         .join(profile);
     let target = root.join("target");
     let output_dir = &options.output_dir;
-    validate_output(root, options.platform, profile, output_dir)?;
+    validate_output(&layout.host_root, options.platform, profile, output_dir)?;
+    check_runner(root, &runner)?;
     fs::create_dir_all(&runner)?;
     // 同平台同模式共用 runner 和最终库，复制完成后才允许下一次构建更换身份或架构。
     let _compile = exclusive(&runner.join("compile.lock"))?;
@@ -410,8 +515,32 @@ pub(crate) fn compile(root: &Path, options: &Native) -> Result<()> {
         .prefix(".nsh-stage-")
         .tempdir_in(output_dir)?;
     let stage = scratch.path();
-    println!("› NSH · 编译 Rust 入口并准备资源");
-    prepare(root, options, &runner, &stage.join("assets/nsh"))?;
+    eprintln!("› NSH · 准备 Rust 入口与原生依赖");
+    // runner 的路径依赖可能指向 rust-describe 中的重定向包，直到 Cargo 读取完毕都不能被另一平台重写。
+    let _prepare = exclusive(&root.join(".nsh/mobile/prepare.lock"))?;
+    let config: Value = serde_json::from_slice(&fs::read(root.join("nsh.json"))?)?;
+    let identity = Identity {
+        id: options.id.clone(),
+        name: config["name"]
+            .as_str()
+            .context("nsh.json 缺少 name")?
+            .into(),
+        version: options.version_name.clone(),
+        build: options.build_number,
+        development: options.mode == Mode::Debug,
+    };
+    prepare(
+        root,
+        options.platform,
+        options.mode,
+        &identity,
+        &runner,
+        &stage.join("assets/nsh"),
+    )?;
+    options.inputs(&layout, &runner)?.stage(options, stage)?;
+    if options.prepare_only {
+        return Ok(());
+    }
     let mut libs = vec![];
     for arch in &options.arch {
         println!("› Cargo · 编译 {} 库 ({arch})", options.platform.name());
@@ -420,6 +549,7 @@ pub(crate) fn compile(root: &Path, options: &Native) -> Result<()> {
             .current_dir(&runner)
             .env("RUSTUP_TOOLCHAIN", "nightly")
             .arg(if ios { "build" } else { "rustc" })
+            .arg("--locked")
             .arg("--target-dir")
             .arg(&target);
         if options.mode == Mode::Release {

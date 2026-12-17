@@ -1,7 +1,10 @@
-use crate::{Platform, android, checked, cli, desktop, project};
+use crate::{
+    Platform, android, checked, cli, desktop,
+    host::{HostKind, HostLayout},
+};
 use anyhow::{Result, ensure};
 use std::{path::Path, process::Command};
-pub fn check(root: &Path, target: Option<&str>) -> Result<()> {
+pub fn check(root: &Path, target: Option<&str>, kind: HostKind) -> Result<()> {
     let version = crate::nsh_version()?;
     println!(
         "nsh_build {} · {}\nNSH {version} · {}",
@@ -10,6 +13,10 @@ pub fn check(root: &Path, target: Option<&str>) -> Result<()> {
         which::which("nsh")?.display()
     );
     let specific = cli::mobile(target);
+    ensure!(
+        specific.is_some() || kind == HostKind::Owned,
+        "doctor --managed 需指定 ios 或 android"
+    );
     if let Some(name) = target
         && specific.is_none()
     {
@@ -27,7 +34,10 @@ pub fn check(root: &Path, target: Option<&str>) -> Result<()> {
             println!("跳过 {}，当前宿主或工程未接入", os.name());
             continue;
         }
-        println!("{}", project::check(root, os, &version)?);
+        println!("{}", HostLayout::resolve(root, os, kind)?.check(&version)?);
+        if kind == HostKind::Managed {
+            crate::metadata::check_managed_config(root, os)?;
+        }
         let targets = crate::output(Command::new("rustup").args([
             "target",
             "list",

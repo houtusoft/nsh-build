@@ -2,7 +2,9 @@
 mod android;
 mod artifacts;
 mod devices;
+mod host;
 mod ios;
+mod metadata;
 mod nsh;
 mod progress;
 mod project;
@@ -38,8 +40,12 @@ mod desktop;
 mod doctor;
 pub use cli::{run, run_cli};
 
+fn nsh_build_id() -> Result<String> {
+    output(Command::new("nsh").arg("--version"))
+}
+
 fn nsh_version() -> Result<String> {
-    let line = output(Command::new("nsh").arg("--version"))?;
+    let line = nsh_build_id()?;
     Ok(line
         .split_whitespace()
         .nth(1)
@@ -51,8 +57,9 @@ fn nsh_version() -> Result<String> {
 // IDE 回调使用独立的编译锁，不能重复获取这里的锁。
 fn platform_lock(root: &Path, platform: Platform) -> Result<fs::File> {
     let dir = root.join(".nsh/mobile").join(platform.name());
-    fs::create_dir_all(&dir)?;
     let path = dir.join("cli.lock");
+    host::no_links(root, &path)?;
+    fs::create_dir_all(&dir)?;
     let file = fs::File::options()
         .create(true)
         .truncate(false)
@@ -74,6 +81,8 @@ fn platform_lock(root: &Path, platform: Platform) -> Result<fs::File> {
 #[derive(Default, clap::Parser, Clone, Copy)]
 struct MobileOptions {
     #[arg(long)]
+    managed: bool,
+    #[arg(long)]
     verbose: bool,
     #[arg(long)]
     no_logs: bool,
@@ -82,20 +91,26 @@ struct MobileOptions {
 }
 
 pub fn dev(root: &Path, platform: Platform) -> Result<()> {
-    dev_with_options(root, platform, MobileOptions::default(), false)
+    dev_with_options(
+        &host::HostLayout::resolve(root, platform, host::HostKind::Owned)?,
+        MobileOptions::default(),
+        false,
+    )
 }
 
 fn dev_with_options(
-    root: &Path,
-    platform: Platform,
+    layout: &host::HostLayout,
     options: MobileOptions,
     allow_exec: bool,
 ) -> Result<()> {
+    let root = &layout.app_root;
+    let platform = layout.platform;
     let device = pick(platform)?;
     let lock = platform_lock(root, platform)?;
+    layout.materialize()?;
     match platform {
-        Platform::Ios => ios::dev(root, &device, options, lock, allow_exec),
-        Platform::Android => android::dev(root, &device, options, lock),
+        Platform::Ios => ios::dev(layout, &device, options, lock, allow_exec),
+        Platform::Android => android::dev(layout, &device, options, lock),
     }
 }
 

@@ -16,3 +16,6 @@ object = { version = "0.40", default-features = false, features = ["read_core", 
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 which = "8"
 console = "0.16"
+plist = "1"
+roxmltree = "0.21"
+sha1 = "0.10"
