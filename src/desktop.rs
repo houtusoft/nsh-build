@@ -12,6 +12,16 @@ pub fn platform(target: &str) -> Result<&'static str> {
         _ => bail!("未知平台 {target}"),
     }
 }
+fn run_target(verb: &str, target: &str) -> Result<&'static str> {
+    if target == "gpui" {
+        ensure!(
+            verb == "dev",
+            "gpui 仅支持开发运行（dev / run），不支持打包"
+        );
+        return Ok("gpui");
+    }
+    platform(target)
+}
 pub fn run(root: &Path, verb: &str, target: Option<&str>, args: &[OsString]) -> Result<ExitCode> {
     ensure!(
         !args
@@ -25,7 +35,7 @@ pub fn run(root: &Path, verb: &str, target: Option<&str>, args: &[OsString]) -> 
     if verb != "dev" || target.is_some() {
         cmd.args([
             "--target",
-            platform(target.unwrap_or(std::env::consts::OS))?,
+            run_target(verb, target.unwrap_or(std::env::consts::OS))?,
         ]);
     }
     let status = cmd

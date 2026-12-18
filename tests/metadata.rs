@@ -40,7 +40,7 @@ off=[]
     let nsh = root.join("nsh");
     fs::write(&nsh,r#"#!/bin/sh
 set -eu
-if [ "$1" = --version ]; then echo 'nsh 0.9.0 (24aaed6)'; exit 0; fi
+if [ "$1" = --version ]; then echo 'nsh 0.10.1 (b799cb0)'; exit 0; fi
 test "$1" = build
 echo '来自 NSH 的普通日志'
 mkdir -p "$3"

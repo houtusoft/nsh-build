@@ -34,7 +34,7 @@ pub(super) fn response(args: &[String]) -> String {
     contents
 }
 
-// 仅接受 NSH 0.9 的已知 bin 脚本结构。描述阶段脚本可能完全没有链接输出。
+// 仅接受 NSH 0.10 的已知 bin 脚本结构。描述阶段脚本可能完全没有链接输出。
 // nsh build 可能保留上次模拟器打包的 bin 脚本，不能用本次 Xcode 目标推断脚本内容。
 // 只识别完整的模拟器片段，不转发它。两种目标的权限都由 Xcode 处理。
 pub(crate) fn check_runner_script(script: &str, inputs: &AppleInputs) -> Result<()> {

@@ -17,7 +17,7 @@ cat >bin/nsh <<'SH'
 #!/bin/sh
 set -eu
 case "$1" in
-    --version) echo 'nsh 0.9.0 (fixture)' ;;
+    --version) echo 'nsh 0.10.1 (fixture)' ;;
     build) mkdir -p "$3"; echo '{}' >"$3/app.json" ;;
     *) exit 1 ;;
 esac

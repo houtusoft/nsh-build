@@ -181,7 +181,7 @@ pub(super) fn parse(runner: &Path, triple: &str, data: Metadata) -> Result<Resol
     })
 }
 
-// 对照 NSH 0.9 的 write_retargeted，同时验证生成目录、来源注释、标记和实际编译入口。
+// 对照 NSH 0.10 的 write_retargeted，同时验证生成目录、来源注释、标记和实际编译入口。
 // 通过 Cargo 读取原清单以支持 workspace 继承，绝不使用它推测已启用的 feature。
 fn original_package(root: &Path, package: &Package, dir: &Path) -> Result<Package> {
     let name = &package.name;

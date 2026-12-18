@@ -1,4 +1,4 @@
-//! NSH 0.9 的移动端适配。只读 CLI 的生成目录，原生工程使用自己独立的入口副本。
+//! NSH 0.10 的移动端适配。只读 CLI 的生成目录，原生工程使用自己独立的入口副本。
 mod inputs;
 pub(crate) mod inspect;
 use crate::{
@@ -268,7 +268,7 @@ fn prepare(
     let workspace = root.join(".nsh/rust-describe");
     let source = workspace.join(format!("rust-{}", platform.name()));
     let mut manifest: toml::Table = fs::read_to_string(source.join("Cargo.toml"))
-        .context("找不到 NSH 0.9 生成的移动端入口，请检查 CLI 和 rust/root 配置")?
+        .context("找不到 NSH 生成的移动端入口，请检查 CLI 版本和 rust/root 配置")?
         .parse()?;
     let ios = platform == Platform::Ios;
     let name = if ios {

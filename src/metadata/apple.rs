@@ -1,4 +1,4 @@
-//! 根据 NSH 0.9 的合并规则生成 Xcode 输入，不改动 App 下的源文件。
+//! 根据 NSH 0.10 的合并规则生成 Xcode 输入，不改动 App 下的源文件。
 use super::{Entry, ModulePlan, Status, label};
 use anyhow::{Context, Result, ensure};
 use plist::{Dictionary, Value as Property};

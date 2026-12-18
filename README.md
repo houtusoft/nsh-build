@@ -14,9 +14,9 @@ cargo +nightly install --locked --git https://github.com/luoluoqixi/nsh_build.gi
 
 ## 命令与平台
 
-`nsh_build dev` 在本机转发 `nsh run`。`run` 是 dev 的别名。桌面 build 与 package 都运行 `nsh package --target <平台>`。支持 macos、windows、linux 及 mac、win 简写，实际打包能力取决于宿主。例子为 `nsh_build package linux -- --format deb`。移动端使用下方独立工程。
+`nsh_build dev` 在本机转发 `nsh run`（支持 `macos`、`windows`、`linux`、`gpui` 及 `mac`/`win` 简写）。`run` 是 `dev` 的别名。桌面 `build` 与 `package` 都直接转发 `nsh package --target <平台>`（含 macOS 签名参数在内的默认行为均跟随当前 NSH CLI，例如 `nsh_build package macos -- --sign -` 或 `nsh_build package linux -- --format deb`）。移动端使用下方独立工程。
 
-新建工程使用模板 3、native 协议 2。模板 2、协议 1 仍可构建无需新增原生字段的应用。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配目前以 NSH 0.9.0 的 Rust standalone 工程为准。
+新建工程使用模板 3、native 协议 2。模板 2、协议 1 仍可构建无需新增原生字段的应用。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配目前以 NSH 0.10.1 的 Rust standalone 工程为准。
 
 ## 开始开发
 
@@ -64,7 +64,7 @@ nsh_build dev android
 
 | 范围 | 本项目验证的配置 |
 | --- | --- |
-| 通用 | 已安装的 Rust nightly、NSH CLI 0.9.0、仓库根目录的 `nsh.json` |
+| 通用 | 已安装的 Rust nightly、NSH CLI 0.10.1、仓库根目录的 `nsh.json` |
 | iOS | macOS、Xcode 27.0、iOS Simulator 运行时。最低部署版本为 iOS 15，签名由 Xcode 管理 |
 | Android | JDK 17、Android SDK 36、Platform Tools、NDK 27.0.12077973。最低 API 26，使用工程内的 Gradle Wrapper |
 
@@ -128,7 +128,7 @@ iOS 选择模拟器时 `<sdk>` 为 `iphonesimulator`，真机和纯构建时为 
 
 1. 在项目目录或子目录使用 nsh_build。运行时无需工具源代码。
 2. `platform/ios/nsh/build.sh` 和 `platform/android/nsh/mobile.gradle` 调用内部 `native` 子命令。它先执行 `nsh build`，取得 NSH 生成的组件入口和资源。移动端不依赖 NSH 自定义 target，也不会在 Debug 时执行 `nsh package`。
-3. [nsh.rs](src/nsh.rs) 从 `.nsh/rust-describe` 读取 NSH 0.9 的入口，写到 `.nsh/mobile/<平台>/<模式>`，再按原生工程的实际身份构建。iOS 链接 `staticlib`，Android 使用 `cdylib` 和 Cargo 解析出的同版本 Java 宿主。生成目录与 Cargo 的 `target/` 都可以重新构建，不需要手工编辑。
+3. [nsh.rs](src/nsh.rs) 从 `.nsh/rust-describe` 读取 NSH 0.10 的入口，写到 `.nsh/mobile/<平台>/<模式>`，再按原生工程的实际身份构建。iOS 链接 `staticlib`，Android 使用 `cdylib` 和 Cargo 解析出的同版本 Java 宿主。生成目录与 Cargo 的 `target/` 都可以重新构建，不需要手工编辑。
 4. 适配依赖 NSH 生成工程的内部结构。升级时重点检查入口格式、原生链接项、Java 宿主和资源布局。模板和正式工程分开维护，日常构建不会用模板替换原生源码。
 
 ## 移动端文档

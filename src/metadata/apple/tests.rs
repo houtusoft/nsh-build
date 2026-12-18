@@ -249,7 +249,7 @@ fn ios_link_accepts_only_equivalent_bin_directives() {
         Path::new("absent"),
     )
     .unwrap();
-    let known = r#"//! 模拟 NSH 0.9 的注释 cargo:rustc-link-arg-bins
+    let known = r#"//! 模拟 NSH 0.10 的注释 cargo:rustc-link-arg-bins
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let arguments: &[&str] = &["-ObjC"];

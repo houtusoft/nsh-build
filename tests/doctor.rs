@@ -9,7 +9,7 @@ fn managed_doctor_checks_selected_host_settings_without_building() {
     for (name, body) in [
         (
             "nsh",
-            r#"[ "$1" = --version ] && echo 'nsh 0.9.0 (24aaed6)'"#,
+            r#"[ "$1" = --version ] && echo 'nsh 0.10.1 (b799cb0)'"#,
         ),
         (
             "rustup",

@@ -10,7 +10,7 @@ fn fixture() -> (tempfile::TempDir, Command) {
     )
     .unwrap();
     let nsh = root.join("nsh");
-    fs::write(&nsh,"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'nsh 0.9.0'; exit 0;fi\nprintf '%s ' \"$@\";exit 37\n").unwrap();
+    fs::write(&nsh,"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'nsh 0.10.1'; exit 0;fi\nprintf '%s ' \"$@\";exit 37\n").unwrap();
     fs::set_permissions(&nsh, fs::Permissions::from_mode(0o755)).unwrap();
     let mut cli = Command::new(env!("CARGO_BIN_EXE_nsh_build"));
     cli.current_dir(root.join("sub"))
@@ -22,6 +22,7 @@ fn desktop_target_matrix() {
     for (argv, expected) in [
         ("dev", "run "),
         ("run mac", "run --target macos "),
+        ("dev gpui", "run --target gpui "),
         ("dev --fps", "run --fps "),
         ("build win", "package --target windows "),
         (
@@ -43,6 +44,8 @@ fn reject_override() {
         "dev android --no-install",
         "build ios --no-logs",
         "package android --no-install",
+        "build gpui",
+        "package gpui",
         "--project-root . dev",
         "native ios --protocol 2",
     ] {

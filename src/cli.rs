@@ -16,7 +16,7 @@ struct Cli {
 }
 #[derive(Args)]
 struct TargetArgs {
-    /// ios、android、macos、windows、linux。省略时使用当前桌面
+    /// ios、android、macos、windows、linux、gpui（仅 dev）。省略时使用当前桌面
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     target_and_options: Vec<OsString>,
 }
@@ -113,7 +113,7 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                     );
                     return Ok(ExitCode::SUCCESS);
                 }
-                println!("nsh_build {verb} [ios|android|macos|windows|linux] [-- NSH 参数]");
+                println!("nsh_build {verb} [ios|android|macos|windows|linux|gpui] [-- NSH 参数]");
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(os) = mobile(target) {

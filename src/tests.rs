@@ -34,7 +34,7 @@ fn init_never_overwrites_native_files() {
         fs::write(root.join("nsh.json"), r#"{"name":"Example","id":"org.example.notes","version":"2.0.1","build":17,"root":"App","rust":"app"}"#).unwrap();
         let dest = root.join("platform").join(os.name());
         fs::create_dir_all(&dest).unwrap();
-        project::init(root, os, "0.9.0").unwrap();
+        project::init(root, os, "0.10.1").unwrap();
         let index: serde_json::Value =
             serde_json::from_slice(&fs::read(dest.join("nsh/manifest.json")).unwrap()).unwrap();
         assert_eq!(index["templateVersion"], 3);
@@ -51,7 +51,7 @@ fn init_never_overwrites_native_files() {
                 .contains("org.example.notes")
         );
         fs::write(&file, "用户修改").unwrap();
-        assert!(project::init(root, os, "0.9.0").is_err());
+        assert!(project::init(root, os, "0.10.1").is_err());
         assert_eq!(fs::read_to_string(file).unwrap(), "用户修改");
     }
 }
@@ -231,9 +231,9 @@ fn init_uses_neutral_icons_without_touching_user_files() {
     for os in [Platform::Ios, Platform::Android] {
         let source = icons.join(format!("icon_{}.png", os.name()));
         fs::write(&source, b"user icon").unwrap();
-        project::init(root, os, "0.9.0").unwrap();
+        project::init(root, os, "0.10.1").unwrap();
         assert_eq!(fs::read(source).unwrap(), b"user icon");
-        project::check(root, os, "0.9.0").unwrap();
+        project::check(root, os, "0.10.1").unwrap();
     }
     let ios = root.join("platform/ios/App/Assets.xcassets/AppIcon.appiconset");
     assert!(
@@ -312,7 +312,8 @@ fn app_config(root: &Path, build: u64) {
 }
 
 fn managed_layout(root: &Path, platform: Platform) -> HostLayout {
-    HostLayout::resolve_with_version(root, platform, HostKind::Managed, "nsh 0.9.0 (aaaa)").unwrap()
+    HostLayout::resolve_with_version(root, platform, HostKind::Managed, "nsh 0.10.1 (aaaa)")
+        .unwrap()
 }
 
 #[test]
@@ -333,7 +334,7 @@ fn managed_render_roundtrip() {
         );
         assert_ne!(
             layout.host_root,
-            HostLayout::resolve_with_version(&root, os, HostKind::Managed, "nsh 0.9.0 (bbbb)")
+            HostLayout::resolve_with_version(&root, os, HostKind::Managed, "nsh 0.10.1 (bbbb)")
                 .unwrap()
                 .host_root
         );
@@ -396,7 +397,7 @@ fn managed_corrupt_marker() {
                 other.path(),
                 Platform::Ios,
                 HostKind::Managed,
-                "nsh 0.9.0"
+                "nsh 0.10.1"
             )
             .is_err()
         );
