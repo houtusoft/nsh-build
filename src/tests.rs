@@ -483,3 +483,33 @@ fn template2_remains_owned_even_after_script_edit() {
         assert!(layout.manifest().unwrap().capabilities.is_empty());
     }
 }
+
+#[test]
+fn extract_patch_table_resolves_relative_paths_and_keeps_git_patches() {
+    let t = tempfile::tempdir().unwrap();
+    let patch_dir = t.path().join("patches/nsh-platform-ios");
+    fs::create_dir_all(&patch_dir).unwrap();
+    let manifest = t.path().join("Cargo.toml");
+    fs::write(
+        &manifest,
+        r#"
+[workspace]
+
+[patch.crates-io]
+nsh-platform-ios = { path = "patches/nsh-platform-ios" }
+nsh-core = { git = "https://example.com/nsh.git", rev = "abc123" }
+"#,
+    )
+    .unwrap();
+    let patch = nsh::extract_patch_table(&manifest).unwrap().unwrap();
+    let crates_io = patch["crates-io"].as_table().unwrap();
+    let resolved = crates_io["nsh-platform-ios"]["path"].as_str().unwrap();
+    assert_eq!(
+        Path::new(resolved),
+        fs::canonicalize(&patch_dir).unwrap().as_path()
+    );
+    assert_eq!(
+        crates_io["nsh-core"]["git"].as_str().unwrap(),
+        "https://example.com/nsh.git"
+    );
+}

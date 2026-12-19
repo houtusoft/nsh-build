@@ -230,6 +230,86 @@ fn cargo_metadata(command: &mut Command) -> Result<Value> {
     Ok(serde_json::from_slice(&result.stdout)?)
 }
 
+pub(crate) fn extract_patch_table(manifest_path: &Path) -> Result<Option<toml::Value>> {
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let parsed: toml::Table = fs::read_to_string(manifest_path)
+        .with_context(|| format!("无法读取 {}", manifest_path.display()))?
+        .parse()
+        .with_context(|| format!("无法解析 {}", manifest_path.display()))?;
+    let Some(mut patch) = parsed.get("patch").cloned() else {
+        return Ok(None);
+    };
+    let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    if let Some(registries) = patch.as_table_mut() {
+        for (_, registry) in registries.iter_mut() {
+            if let Some(crates) = registry.as_table_mut() {
+                for (_, spec) in crates.iter_mut() {
+                    if let Some(table) = spec.as_table_mut()
+                        && let Some(raw_path) = table.get("path").and_then(|v| v.as_str())
+                    {
+                        let p = Path::new(raw_path);
+                        if p.is_relative() {
+                            let joined = base_dir.join(p);
+                            let resolved = fs::canonicalize(&joined).unwrap_or(joined);
+                            table.insert(
+                                "path".into(),
+                                toml::Value::String(resolved.to_string_lossy().into_owned()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(patch))
+}
+
+fn crate_metadata(root: &Path, config: &Value) -> Result<Value> {
+    let crate_path = root.join(
+        config["rust"]
+            .as_str()
+            .context("需要 nsh.json 中的 rust 命令入口路径")?,
+    );
+    let cargo_file = if crate_path.is_file() {
+        crate_path
+    } else {
+        crate_path.join("Cargo.toml")
+    };
+    ensure!(
+        cargo_file.is_file(),
+        "找不到 Rust 入口 {}",
+        cargo_file.display()
+    );
+    cargo_metadata(
+        Command::new("cargo")
+            .current_dir(root)
+            .args([
+                "metadata",
+                "--format-version=1",
+                "--no-deps",
+                "--manifest-path",
+            ])
+            .arg(cargo_file),
+    )
+}
+
+fn merge_patch_tables(target: &mut toml::Table, extra: toml::Table) {
+    for (registry, value) in extra {
+        match (target.get_mut(&registry), value) {
+            (Some(toml::Value::Table(existing)), toml::Value::Table(incoming)) => {
+                for (name, spec) in incoming {
+                    existing.entry(name).or_insert(spec);
+                }
+            }
+            (_, value) => {
+                target.entry(registry).or_insert(value);
+            }
+        }
+    }
+}
+
 fn prepare(
     root: &Path,
     platform: Platform,
@@ -287,33 +367,21 @@ fn prepare(
     );
     manifest.insert("lib".into(), lib.into());
     let lockfile = fs::read(workspace.join("Cargo.lock"))?;
+    let metadata = crate_metadata(root, &config)?;
+    let mut combined_patch = toml::Table::new();
+    if let Some(toml::Value::Table(t)) = extract_patch_table(&workspace.join("Cargo.toml"))? {
+        merge_patch_tables(&mut combined_patch, t);
+    }
+    if let Some(ws_root) = metadata["workspace_root"].as_str()
+        && let Some(toml::Value::Table(t)) =
+            extract_patch_table(&Path::new(ws_root).join("Cargo.toml"))?
+    {
+        merge_patch_tables(&mut combined_patch, t);
+    }
+    if !combined_patch.is_empty() {
+        manifest.insert("patch".into(), toml::Value::Table(combined_patch));
+    }
     if mode == Mode::Debug {
-        let crate_path = root.join(
-            config["rust"]
-                .as_str()
-                .context("需要 nsh.json 中的 rust 命令入口路径")?,
-        );
-        let cargo_file = if crate_path.is_file() {
-            crate_path
-        } else {
-            crate_path.join("Cargo.toml")
-        };
-        ensure!(
-            cargo_file.is_file(),
-            "找不到 Rust 入口 {}",
-            cargo_file.display()
-        );
-        let metadata = cargo_metadata(
-            Command::new("cargo")
-                .current_dir(root)
-                .args([
-                    "metadata",
-                    "--format-version=1",
-                    "--no-deps",
-                    "--manifest-path",
-                ])
-                .arg(cargo_file),
-        )?;
         let local = metadata["packages"]
             .as_array()
             .context("无法读取工作区包名")?
