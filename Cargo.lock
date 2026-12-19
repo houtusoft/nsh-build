@@ -343,7 +343,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nsh_build"
+name = "nsh-build"
 version = "0.1.0"
 dependencies = [
  "anyhow",

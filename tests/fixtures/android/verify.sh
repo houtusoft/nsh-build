@@ -1,5 +1,5 @@
 #!/bin/sh
-# 用法：sh tests/fixtures/android/verify.sh "$PWD/target/debug/nsh_build" <新目录>
+# 用法：sh tests/fixtures/android/verify.sh "$PWD/target/debug/nsh-build" <新目录>
 # 只替代 NSH 描述生成器。使用真实 Cargo、NDK、Gradle、AGP 及独立的临时 Debug 签名，不安装。
 set -eu
 src=$(cd "$(dirname "$0")" && pwd -P)

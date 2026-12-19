@@ -1,4 +1,4 @@
-# nsh_build 双宿主与原生依赖实现计划
+# nsh-build 双宿主与原生依赖实现计划
 
 2026-12-17 · 基线为模板 2、协议 1。当前实现使用模板 3、协议 2。参见[使用说明](../README.md)、[预检与字段](native-inputs.md)和[验收记录](mobile-acceptance.md)。勾选表示对应实现及主要回归已交付，未覆盖的环境和验证项以验收记录为准。
 
@@ -14,10 +14,10 @@
 
 > 可直接交给首轮子 agent 的任务
 >
-> 在 nsh_build 当前工作区按 docs/mobile-plan.md 任务 1–3 实现 P0-H。先读需求和设计，保留用户改动。用真实应用根定位 nsh.json、生成入口和 Cargo 输出，使用显式 --managed 切换缓存宿主。验证旧版模板、无 platform 的两端 Debug、取消选择和失败路径。只修改 nsh_build。兄弟仓库的两套示例仅作为可选验收输入，不能改动其源码或运行 init。报告实际命令、结果、兼容性和未验证项。默认只读 Git，不提交、切换分支或推送。未经用户明确要求不向其设备安装应用，不发布或更改签名。
+> 在 nsh-build 当前工作区按 docs/mobile-plan.md 任务 1–3 实现 P0-H。先读需求和设计，保留用户改动。用真实应用根定位 nsh.json、生成入口和 Cargo 输出，使用显式 --managed 切换缓存宿主。验证旧版模板、无 platform 的两端 Debug、取消选择和失败路径。只修改 nsh-build。兄弟仓库的两套示例仅作为可选验收输入，不能改动其源码或运行 init。报告实际命令、结果、兼容性和未验证项。默认只读 Git，不提交、切换分支或推送。未经用户明确要求不向其设备安装应用，不发布或更改签名。
 
 - 基线 18fea10。检查项目指引和工作区现状。运行 `cargo +nightly test --locked`，基线为 17 个单元测试、15 个路由测试。新增用例每轮先确认失败原因，实施后重跑，再执行全量检查。
-- 实测使用本次编译的二进制。先执行 `cargo +nightly build --locked`，从仓库根设置 `BUILD="$PWD/target/debug/nsh_build"`。IDE 验收显式指定 NSH_BUILD_BIN。不要误用已安装的旧版本。
+- 实测使用本次编译的二进制。先执行 `cargo +nightly build --locked`，从仓库根设置 `BUILD="$PWD/target/debug/nsh-build"`。IDE 验收显式指定 NSH_BUILD_BIN。不要误用已安装的旧版本。
 - 不修改官方 .nsh/rust-describe 或用户自有工程来规避失败。测试通过临时目录和伪命令记录调用，不读私人签名文件。签名、真实安装与商店导出分开记录。
 - 每项交付附改动文件、失败与通过的测试、产物检查、跳过原因及下游接口。切换任务前同步帮助和文档，避免把尚未完成的部分列为可用。
 
@@ -103,14 +103,14 @@
 
 ## 双宿主验收命令
 
-以下拟议命令在实现后从 nsh_build 根目录运行。示例仓库为可选集成输入，自动化测试需要自建临时夹具。选择器检查用 q 取消，不能把取消等同于构建通过。
+以下拟议命令在实现后从 nsh-build 根目录运行。示例仓库为可选集成输入，自动化测试需要自建临时夹具。选择器检查用 q 取消，不能把取消等同于构建通过。
 
 ```sh
 cargo +nightly fmt --all --check
 cargo +nightly test --locked
 cargo +nightly clippy --locked --all-targets -- -D warnings
 cargo +nightly build --locked
-BUILD="$PWD/target/debug/nsh_build"
+BUILD="$PWD/target/debug/nsh-build"
 OWNED="$PWD/../nsh-components/examples/owned"
 APP="$PWD/../nsh-components/examples/standalone"
 "$BUILD" --project-root "$OWNED" doctor

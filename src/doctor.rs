@@ -7,7 +7,7 @@ use std::{path::Path, process::Command};
 pub fn check(root: &Path, target: Option<&str>, kind: HostKind) -> Result<()> {
     let version = crate::nsh_version()?;
     println!(
-        "nsh_build {} · {}\nNSH {version} · {}",
+        "nsh-build {} · {}\nNSH {version} · {}",
         env!("CARGO_PKG_VERSION"),
         std::env::current_exe()?.display(),
         which::which("nsh")?.display()

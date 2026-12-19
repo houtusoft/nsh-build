@@ -10,10 +10,10 @@
 
 | 提议命令，均从应用根执行 | 选择规则与效果 |
 | --- | --- |
-| `nsh_build dev ios`、`run android` | 保留原有自有工程模式。缺少工程时提示 init 或 --managed，损坏时报告原错误 |
-| `nsh_build dev ios --managed`、`dev android --managed` | 检查应用配置，选择设备后才生成缓存宿主。Debug 编译、安装、启动和日志沿用现有行为。支持 --no-logs 和 --verbose |
-| `nsh_build doctor ios --managed`、`doctor android --managed` | 只检查环境、模板与应用配置，显示预计宿主位置、可用性和冲突。无需先生成缓存 |
-| `nsh_build inspect ios --target aarch64-apple-ios-sim --mode debug` | 按指定目标生成依赖报告，无需设备。Android 接受 Rust triple，如 aarch64-linux-android。可加 --managed 或 --json |
+| `nsh-build dev ios`、`run android` | 保留原有自有工程模式。缺少工程时提示 init 或 --managed，损坏时报告原错误 |
+| `nsh-build dev ios --managed`、`dev android --managed` | 检查应用配置，选择设备后才生成缓存宿主。Debug 编译、安装、启动和日志沿用现有行为。支持 --no-logs 和 --verbose |
+| `nsh-build doctor ios --managed`、`doctor android --managed` | 只检查环境、模板与应用配置，显示预计宿主位置、可用性和冲突。无需先生成缓存 |
+| `nsh-build inspect ios --target aarch64-apple-ios-sim --mode debug` | 按指定目标生成依赖报告，无需设备。Android 接受 Rust triple，如 aarch64-linux-android。可加 --managed 或 --json |
 | `build`、`package` 加 --managed | 首批明确拒绝，保留已有 Release、签名与分发逻辑。后续视需求扩展 |
 
 `--project-root DIR` 仍置于子命令前。移动端参数沿用当前 TargetArgs 解析，doctor 单独解析平台与开关。doctor --managed 必须指定移动平台。init 不接受该开关。桌面继续原样转交官方 CLI，保留 `--` 后的参数语义，不新增会截获桌面参数的全局开关。

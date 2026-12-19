@@ -108,17 +108,17 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                         _ => ("", "  导出 Release 安装包和调试符号，不选择设备"),
                     };
                     println!(
-                        "nsh_build {verb} {} [--verbose]{flag}\n  --verbose  显示完整构建输出\n{help}",
+                        "nsh-build {verb} {} [--verbose]{flag}\n  --verbose  显示完整构建输出\n{help}",
                         os.name()
                     );
                     return Ok(ExitCode::SUCCESS);
                 }
-                println!("nsh_build {verb} [ios|android|macos|windows|linux|gpui] [-- NSH 参数]");
+                println!("nsh-build {verb} [ios|android|macos|windows|linux|gpui] [-- NSH 参数]");
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(os) = mobile(target) {
                 let opts = crate::MobileOptions::try_parse_from(
-                    std::iter::once(OsString::from(format!("nsh_build {verb} {}", os.name())))
+                    std::iter::once(OsString::from(format!("nsh-build {verb} {}", os.name())))
                         .chain(rest.iter().cloned()),
                 )?;
                 ensure!(!opts.no_logs || verb == "dev", "--no-logs 仅用于 dev");

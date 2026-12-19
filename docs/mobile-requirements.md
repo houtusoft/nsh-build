@@ -20,10 +20,10 @@
 | 输入 | 当前可用基准 | 目标 |
 | --- | --- | --- |
 | nsh-components/examples/owned | 自有 Xcode、Gradle 工程，模板 2、协议 1 | 保持原命令、IDE、Debug 身份、Release 导出和用户改动 |
-| nsh-components/examples/standalone | 只包含 Cargo.toml、nsh.json 和 Rust 入口，用官方 CLI 编译 | 不运行 init 就能用 nsh_build 选 iPhone、模拟器或 Android，验证同一 Gallery |
+| nsh-components/examples/standalone | 只包含 Cargo.toml、nsh.json 和 Rust 入口，用官方 CLI 编译 | 不运行 init 就能用 nsh-build 选 iPhone、模拟器或 Android，验证同一 Gallery |
 | 独立测试工程 | 工具仓库内按需生成的最小 Rust 依赖和宿主 | 证明声明解析和最终链接、类加载及资源合并真实生效 |
 
-两套示例均使用 gallery 和 full，应用 ID 有意不同。验收比较页面行为、注册调用和各自正确的身份，不能要求产物逐字相同。两套示例当前都没有声明额外的原生打包字段，构建成功不能替代专用测试包。nsh_build 不引入对组件库的编译或测试硬依赖。
+两套示例均使用 gallery 和 full，应用 ID 有意不同。验收比较页面行为、注册调用和各自正确的身份，不能要求产物逐字相同。两套示例当前都没有声明额外的原生打包字段，构建成功不能替代专用测试包。nsh-build 不引入对组件库的编译或测试硬依赖。
 
 ## 当前路径与缺口
 

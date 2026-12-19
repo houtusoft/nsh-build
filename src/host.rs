@@ -288,7 +288,7 @@ impl HostLayout {
                 let os = self.platform.name();
                 ensure!(
                     exists(&self.project_dir())?,
-                    "缺少 {}，请执行 nsh_build init {os} 或使用 nsh_build dev {os} --managed",
+                    "缺少 {}，请执行 nsh-build init {os} 或使用 nsh-build dev {os} --managed",
                     self.project_dir().display()
                 );
                 Ok(format!(

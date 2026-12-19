@@ -66,7 +66,7 @@ fn inspect(root: &Path, args: &str) -> Output {
         std::iter::once(root.to_owned()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_nsh_build"))
+    Command::new(env!("CARGO_BIN_EXE_nsh-build"))
         .current_dir(root)
         .env("PATH", path)
         .env("CARGO_NET_OFFLINE", "true")
@@ -203,7 +203,7 @@ fn android_prepare_and_fingerprint() {
     )
     .unwrap();
     let cli = || {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_nsh_build"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_nsh-build"));
         c.current_dir(&root)
             .env("PATH", &path)
             .env("CARGO_NET_OFFLINE", "true");

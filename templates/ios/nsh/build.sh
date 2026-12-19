@@ -6,17 +6,17 @@ cd "$app_root"
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 if [ -n "${NSH_BUILD_BIN:-}" ]; then
     tool="$NSH_BUILD_BIN"
-elif [ -n "${CARGO_INSTALL_ROOT:-}" ] && [ -x "$CARGO_INSTALL_ROOT/bin/nsh_build" ]; then
-    tool="$CARGO_INSTALL_ROOT/bin/nsh_build"
-elif [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/nsh_build" ]; then
-    tool="${CARGO_HOME:-$HOME/.cargo}/bin/nsh_build"
-elif [ -x "$HOME/.cargo/bin/nsh_build" ]; then
-    tool="$HOME/.cargo/bin/nsh_build"
+elif [ -n "${CARGO_INSTALL_ROOT:-}" ] && [ -x "$CARGO_INSTALL_ROOT/bin/nsh-build" ]; then
+    tool="$CARGO_INSTALL_ROOT/bin/nsh-build"
+elif [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/nsh-build" ]; then
+    tool="${CARGO_HOME:-$HOME/.cargo}/bin/nsh-build"
+elif [ -x "$HOME/.cargo/bin/nsh-build" ]; then
+    tool="$HOME/.cargo/bin/nsh-build"
 else
-    tool="$(command -v nsh_build || true)"
+    tool="$(command -v nsh-build || true)"
 fi
 if [ ! -x "$tool" ] || [ ! -f "$tool" ]; then
-    echo "error: 未找到 nsh_build，请安装或设置 NSH_BUILD_BIN ($tool)" >&2
+    echo "error: 未找到 nsh-build，请安装或设置 NSH_BUILD_BIN ($tool)" >&2
     exit 1
 fi
 case "$CONFIGURATION" in

@@ -16,8 +16,8 @@ permissions = ["CAMERA"]
 ## 预检
 
 ~~~sh
-nsh_build inspect ios --target aarch64-apple-ios-sim --managed --json
-nsh_build inspect android --target aarch64-linux-android --mode release
+nsh-build inspect ios --target aarch64-apple-ios-sim --managed --json
+nsh-build inspect android --target aarch64-linux-android --mode release
 ~~~
 
 第一条用于无 iOS 工程的应用，第二条用于自有 Android 工程。托管只支持 Debug。预检可能运行 NSH 描述程序、Cargo 和依赖的构建脚本，并更新生成目录。只在可信工程执行。预检不选择设备、不安装应用、不创建托管宿主。仅检查环境可用 doctor。

@@ -12,7 +12,7 @@ fn fixture() -> (tempfile::TempDir, Command) {
     let nsh = root.join("nsh");
     fs::write(&nsh,"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'nsh 0.10.1'; exit 0;fi\nprintf '%s ' \"$@\";exit 37\n").unwrap();
     fs::set_permissions(&nsh, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_nsh_build"));
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_nsh-build"));
     cli.current_dir(root.join("sub"))
         .env("PATH", format!("{}:/usr/bin:/bin", root.display()));
     (t, cli)
@@ -424,7 +424,7 @@ for arg in "$@"; do case "$arg" in NSH_BUILD_BIN=*) tool="${arg#*=}";; esac; don
 # 模拟 Xcode 将脚本输出暂存在缓冲区的行为。
 buffered=$("$tool" --version 2>&1)
 for n in 1 2 3 4 5 6 7 8 9 10; do
-    if grep -q 'nsh_build 0\.' terminal.log; then break; fi
+    if grep -q 'nsh-build 0\.' terminal.log; then break; fi
     sleep 0.1
 done
 echo 'Xcode flush'
@@ -443,7 +443,7 @@ exit 65
     assert!(!out.status.success());
     let text = fs::read_to_string(log).unwrap();
     assert!(
-        text.find("nsh_build 0.").unwrap() < text.find("Xcode flush").unwrap(),
+        text.find("nsh-build 0.").unwrap() < text.find("Xcode flush").unwrap(),
         "{text}"
     );
 }
@@ -741,7 +741,7 @@ fn managed_output_stays_in_host() {
         ("2", &root.join("sub"), "宿主"),
         ("2", &host, "DerivedData"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_nsh_build"))
+        let output = Command::new(env!("CARGO_BIN_EXE_nsh-build"))
             .current_dir(&root)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .args([

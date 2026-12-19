@@ -1,6 +1,6 @@
 # 移动端验收记录
 
-本轮采用 NSH 0.9.0、Rust nightly、Xcode 27、iOS 18.1 模拟器及 Android arm64 USB 真机。使用本地构建的 nsh_build，避免误用已安装版本。
+本轮采用 NSH 0.9.0、Rust nightly、Xcode 27、iOS 18.1 模拟器及 Android arm64 USB 真机。使用本地构建的 nsh-build，避免误用已安装版本。
 
 ## 复验
 
@@ -9,7 +9,7 @@ cargo +nightly fmt --all --check
 cargo +nightly clippy --locked --all-targets -- -D warnings
 cargo +nightly test --locked
 cargo +nightly build --locked
-export NSH_BUILD_BIN="$PWD/target/debug/nsh_build"
+export NSH_BUILD_BIN="$PWD/target/debug/nsh-build"
 ~~~
 
 自有示例使用模板 2 和协议 1。iOS 模拟器显示组件首页，Android 真机安装并启动，复查进程存活。托管示例使用同一组件库，验收后应确认没有创建 platform。

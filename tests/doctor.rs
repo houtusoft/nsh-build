@@ -51,7 +51,7 @@ fn managed_doctor_checks_selected_host_settings_without_building() {
     ] {
         let config = json!({"name":"Demo","id":"org.example.demo","version":"1.0.0","build":1,"ios":ios,"android":android});
         fs::write(root.join("nsh.json"), config.to_string()).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_nsh_build"))
+        let out = Command::new(env!("CARGO_BIN_EXE_nsh-build"))
             .current_dir(root)
             .env("PATH", root)
             .env_remove("ANDROID_HOME")

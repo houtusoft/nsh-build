@@ -1,20 +1,20 @@
-# nsh_build
+# nsh-build
 
-从 luoluoqixi/lonanote 的移动端工具迁入。命令从当前目录向上查找 `nsh.json`，传入 `nsh_build --project-root DIR …` 可指定应用。
+命令从当前目录向上查找 `nsh.json`，传入 `nsh-build --project-root DIR …` 可指定应用。
 
 ## 安装与更新
 
 安装 Rust nightly 和官方 NSH CLI 后，可在任意目录运行以下命令。GitHub 默认分支有新提交时，重新执行同一条命令即可更新。
 
 ~~~sh
-cargo +nightly install --locked --git https://github.com/luoluoqixi/nsh_build.git
+cargo +nightly install --locked --git https://github.com/houtusoft/nsh-build.git
 ~~~
 
 需要固定版本时，在命令末尾追加 `--rev <提交哈希>`。
 
 ## 命令与平台
 
-`nsh_build dev` 在本机转发 `nsh run`（支持 `macos`、`windows`、`linux`、`gpui` 及 `mac`/`win` 简写）。`run` 是 `dev` 的别名。桌面 `build` 与 `package` 都直接转发 `nsh package --target <平台>`（含 macOS 签名参数在内的默认行为均跟随当前 NSH CLI，例如 `nsh_build package macos -- --sign -` 或 `nsh_build package linux -- --format deb`）。移动端使用下方独立工程。
+`nsh-build dev` 在本机转发 `nsh run`（支持 `macos`、`windows`、`linux`、`gpui` 及 `mac`/`win` 简写）。`run` 是 `dev` 的别名。桌面 `build` 与 `package` 都直接转发 `nsh package --target <平台>`（含 macOS 签名参数在内的默认行为均跟随当前 NSH CLI，例如 `nsh-build package macos -- --sign -` 或 `nsh-build package linux -- --format deb`）。移动端使用下方独立工程。
 
 新建工程使用模板 3、native 协议 2。模板 2、协议 1 仍可构建无需新增原生字段的应用。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配目前以 NSH 0.10.1 的 Rust standalone 工程为准。
 
@@ -23,10 +23,10 @@ cargo +nightly install --locked --git https://github.com/luoluoqixi/nsh_build.gi
 在包含 `nsh.json` 的应用根目录执行。没有对应平台工程时，可显式使用托管 Debug，无需运行 init。
 
 ~~~sh
-nsh_build doctor ios --managed
-nsh_build dev ios --managed
-nsh_build dev android --managed
-nsh_build inspect android --managed --target aarch64-linux-android --json
+nsh-build doctor ios --managed
+nsh-build dev ios --managed
+nsh-build dev android --managed
+nsh-build inspect android --managed --target aarch64-linux-android --json
 ~~~
 
 托管工程保存在 `.nsh/mobile/hosts`。已有对应平台目录时会拒绝托管。需要自定义原生代码或发布时使用自有工程。
@@ -34,15 +34,15 @@ nsh_build inspect android --managed --target aarch64-linux-android --json
 在 iPhone 真机上运行托管示例时，通过 `NSH_IOS_TEAM` 指定 Apple 开发团队的 Team ID。Xcode 需要有可用于 Debug 标识（如 `org.example.app.nshdebug`）的签名证书和描述文件。遇到 `requires a development team` 时先检查该变量，无需修改托管缓存。模拟器无需指定团队。
 
 ~~~sh
-NSH_IOS_TEAM=你的团队ID nsh_build dev ios --managed
+NSH_IOS_TEAM=你的团队ID nsh-build dev ios --managed
 ~~~
 
 已有自有工程可直接执行以下命令。
 
 ~~~bash
-nsh_build doctor
-nsh_build dev ios
-nsh_build dev android
+nsh-build doctor
+nsh-build dev ios
+nsh-build dev android
 ~~~
 
 - 在终端用 ↑ / ↓ 移动，Enter 确认，Esc 或 `q` 取消。即使只有一台设备，也要确认后才会安装。长列表可用 Page Up / Page Down 翻页。管道输入或简易终端下，`dev` 保留编号选择，输入结束时取消。
@@ -58,7 +58,7 @@ nsh_build dev android
 
 - iOS 模拟器通过 `simctl`、真机通过 `devicectl` 连接标准输出和标准错误。Ctrl+C 会结束控制台会话，信号可能一并终止应用。
 - Android 根据本次启动的进程号过滤 `adb logcat`，默认展示 NSH 日志、AndroidRuntime 错误和 libc 致命错误。`--verbose` 可显示此进程的其他日志。Ctrl+C 停止监听，应用可继续运行。
-- 只需安装并启动时，使用 `nsh_build dev ios --no-logs` 或 `nsh_build dev android --no-logs`。改动源码后重新执行 `dev` 或使用 IDE 构建，日志跟随不会自动重新编译。
+- 只需安装并启动时，使用 `nsh-build dev ios --no-logs` 或 `nsh-build dev android --no-logs`。改动源码后重新执行 `dev` 或使用 IDE 构建，日志跟随不会自动重新编译。
 
 ## 工具与原生配置
 
@@ -68,7 +68,7 @@ nsh_build dev android
 | iOS | macOS、Xcode 27.0、iOS Simulator 运行时。最低部署版本为 iOS 15，签名由 Xcode 管理 |
 | Android | JDK 17、Android SDK 36、Platform Tools、NDK 27.0.12077973。最低 API 26，使用工程内的 Gradle Wrapper |
 
-`nsh_build doctor` 会打印环境信息并核对接入脚本的 SHA-256。它不会安装工具、修改工程或代替签名验证。可用 `rustup target list --installed --toolchain nightly` 检查本机目标。仅在缺少目标时添加所需项。
+`nsh-build doctor` 会打印环境信息并核对接入脚本的 SHA-256。它不会安装工具、修改工程或代替签名验证。可用 `rustup target list --installed --toolchain nightly` 检查本机目标。仅在缺少目标时添加所需项。
 
 ~~~bash
 # Apple Silicon 模拟器和 iPhone
@@ -98,15 +98,15 @@ IDE 的 Debug 构建默认包含项目配置的 ABI。CLI 使用选中设备的 
 移动端 `build` 和 `package` 默认使用 Release。两者都不会上传到商店。
 
 - 交互终端执行 `build` 时先选设备，编译后安装到该设备，不自动启动。**Release 可能更新同包名的已安装应用**。开发调试请使用 `dev`。
-- 只编译时运行 `nsh_build build ios --no-install` 或 `nsh_build build android --no-install`。标准输入或输出重定向时，`build` 自动跳过选择和安装。建议 CI 显式加 `--no-install`，即使分配了终端也不会等待输入。
+- 只编译时运行 `nsh-build build ios --no-install` 或 `nsh-build build android --no-install`。标准输入或输出重定向时，`build` 自动跳过选择和安装。建议 CI 显式加 `--no-install`，即使分配了终端也不会等待输入。
 - `package` 始终不选设备、不安装。命令会完成构建、导出和符号校验，无需先执行 `build`。
 
 | 命令 | 默认产物 |
 | --- | --- |
-| `nsh_build build ios` | `target/mobile/ios/Build/Products/Release-<sdk>/Example.app` |
-| `nsh_build build android` | `platform/android/app/build/outputs/apk/release/app-release.apk` |
-| `nsh_build package ios` | `dist/ios/debugging/Example.ipa` 和 `App.xcarchive`，dSYM 位于归档中的 `dSYMs/` |
-| `nsh_build package android` | `dist/android/local/` 中的 `app-release.apk`、`app-release.aab` 和 `native-debug-symbols.zip` |
+| `nsh-build build ios` | `target/mobile/ios/Build/Products/Release-<sdk>/Example.app` |
+| `nsh-build build android` | `platform/android/app/build/outputs/apk/release/app-release.apk` |
+| `nsh-build package ios` | `dist/ios/debugging/Example.ipa` 和 `App.xcarchive`，dSYM 位于归档中的 `dSYMs/` |
+| `nsh-build package android` | `dist/android/local/` 中的 `app-release.apk`、`app-release.aab` 和 `native-debug-symbols.zip` |
 
 iOS 选择模拟器时 `<sdk>` 为 `iphonesimulator`，真机和纯构建时为 `iphoneos`。
 
@@ -120,13 +120,13 @@ iOS 选择模拟器时 `<sdk>` 为 `iphonesimulator`，真机和纯构建时为 
 
 ## 工程初始化与升级
 
-`nsh_build init ios` 和 `nsh_build init android` 仅用于新工程。工具读取 `nsh.json` 的应用名称、ID、版本和构建号，把 [templates](templates) 写入不存在或为空的 `platform/<平台>`。已有内容和符号链接会被拒绝。初始化后以原生工程的 ID、版本号和构建号为准，应用名称及 Rust 根组件仍从 NSH 配置读取。
+`nsh-build init ios` 和 `nsh-build init android` 仅用于新工程。工具读取 `nsh.json` 的应用名称、ID、版本和构建号，把 [templates](templates) 写入不存在或为空的 `platform/<平台>`。已有内容和符号链接会被拒绝。初始化后以原生工程的 ID、版本号和构建号为准，应用名称及 Rust 根组件仍从 NSH 配置读取。
 
 `platform/<平台>/nsh/manifest.json` 记录初始化时的 NSH 版本、模板版本和接入脚本摘要。当前未实现自动合并升级。升级 NSH 时可在隔离的空目录生成新模板，对照本地改动手工迁移。不要在现有工程中删除 `platform/` 后重建。
 
 ## 实现边界
 
-1. 在项目目录或子目录使用 nsh_build。运行时无需工具源代码。
+1. 在项目目录或子目录使用 nsh-build。运行时无需工具源代码。
 2. `platform/ios/nsh/build.sh` 和 `platform/android/nsh/mobile.gradle` 调用内部 `native` 子命令。它先执行 `nsh build`，取得 NSH 生成的组件入口和资源。移动端不依赖 NSH 自定义 target，也不会在 Debug 时执行 `nsh package`。
 3. [nsh.rs](src/nsh.rs) 从 `.nsh/rust-describe` 读取 NSH 0.10 的入口，写到 `.nsh/mobile/<平台>/<模式>`，再按原生工程的实际身份构建。iOS 链接 `staticlib`，Android 使用 `cdylib` 和 Cargo 解析出的同版本 Java 宿主。生成目录与 Cargo 的 `target/` 都可以重新构建，不需要手工编辑。
 4. 适配依赖 NSH 生成工程的内部结构。升级时重点检查入口格式、原生链接项、Java 宿主和资源布局。模板和正式工程分开维护，日常构建不会用模板替换原生源码。
