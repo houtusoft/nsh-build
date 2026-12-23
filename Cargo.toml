@@ -3,7 +3,7 @@ name = "nsh-build"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/houtusoft/nsh-build"
+repository = "https://github.com/ploytoy-org/nsh-build"
 
 [dependencies]
 anyhow = "1"

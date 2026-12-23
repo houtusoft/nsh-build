@@ -7,7 +7,7 @@
 安装 Rust nightly 和官方 NSH CLI 后，可在任意目录运行以下命令。GitHub 默认分支有新提交时，重新执行同一条命令即可更新。
 
 ~~~sh
-cargo +nightly install --locked --git https://github.com/houtusoft/nsh-build.git
+cargo +nightly install --locked --git https://github.com/ploytoy-org/nsh-build.git
 ~~~
 
 需要固定版本时，在命令末尾追加 `--rev <提交哈希>`。
