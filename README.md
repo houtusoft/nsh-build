@@ -122,7 +122,18 @@ iOS 选择模拟器时 `<sdk>` 为 `iphonesimulator`，真机和纯构建时为 
 
 `nsh-build init ios` 和 `nsh-build init android` 仅用于新工程。工具读取 `nsh.json` 的应用名称、ID、版本和构建号，把 [templates](templates) 写入不存在或为空的 `platform/<平台>`。已有内容和符号链接会被拒绝。初始化后以原生工程的 ID、版本号和构建号为准，应用名称及 Rust 根组件仍从 NSH 配置读取。
 
-`platform/<平台>/nsh/manifest.json` 记录初始化时的 NSH 版本、模板版本和接入脚本摘要。当前未实现自动合并升级。升级 NSH 时可在隔离的空目录生成新模板，对照本地改动手工迁移。不要在现有工程中删除 `platform/` 后重建。
+升级 NSH CLI 后，在含 `nsh.json` 的目录执行以下命令。也可从仓库根目录使用 `nsh-build --project-root examples/gallery upgrade`。
+
+~~~sh
+nsh-build upgrade --dry-run
+nsh-build upgrade
+nsh-build doctor
+~~~
+
+- `upgrade` 默认核对已有的 iOS 和 Android 自有工程。只处理一个平台可用 `upgrade android` 或 `upgrade ios`。托管 Debug 缓存无需升级。
+- 命令检查协议和脚本摘要。当前模板的受管脚本有更新时，会同步脚本和摘要。脚本一致时只更新 `platform/<平台>/nsh/manifest.json` 的 `nshVersion`。重复执行无变化，日常构建和 doctor 只提示版本差异。
+- 任一所选工程有本地脚本改动时，预检失败并保留所有工程。请先备份并核对差异，将自定义逻辑移到应用工程，恢复原受管脚本后重试。工具不改签名、业务源码、应用版本或 Cargo 依赖。
+- 模板 2 只同步 NSH 版本，保留协议 1。跨模板升级需按[自有工程迁移说明](docs/mobile-host-migration.md)核对 IDE 设置。升级后请分别验证实际构建。
 
 ## 实现边界
 

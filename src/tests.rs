@@ -476,6 +476,11 @@ fn template2_remains_owned_even_after_script_edit() {
         fs::write(dir.join("manifest.json"), index.to_string()).unwrap();
         let layout = HostLayout::resolve(t.path(), os, HostKind::Owned).unwrap();
         assert_eq!(layout.manifest().unwrap().native_protocol, 1);
+        project::upgrade(t.path(), Some(os), "0.11.0", false).unwrap();
+        let legacy = project::manifest(t.path(), os).unwrap();
+        assert_eq!(legacy.native_protocol, 1);
+        assert_eq!(legacy.nsh_version, "0.11.0");
+        assert_eq!(fs::read(dir.join(script)).unwrap(), content);
         let edited = [content, b"\n"].concat();
         fs::write(dir.join(script), &edited).unwrap();
         assert!(layout.check("0.9.0").is_ok());

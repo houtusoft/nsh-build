@@ -1,9 +1,11 @@
+mod upgrade;
 use crate::Platform;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
+pub(crate) use upgrade::upgrade;
 
 pub(crate) const TEMPLATE: u32 = 3;
 pub(crate) const PROTOCOL: u32 = 2;
@@ -30,6 +32,7 @@ impl Config {
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Manifest {
+    pub nsh_version: String,
     pub template_version: u32,
     pub native_protocol: u32,
     #[serde(default)]
@@ -182,12 +185,16 @@ pub(crate) fn init(root: &Path, platform: Platform, version: &str) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn manifest(root: &Path, platform: Platform) -> Result<(Manifest, String)> {
+pub(crate) fn manifest(root: &Path, platform: Platform) -> Result<Manifest> {
     let dir = root.join("platform").join(platform.name());
     let data: Value = serde_json::from_slice(
         &fs::read(dir.join("nsh/manifest.json"))
             .with_context(|| format!("{} 缺少初始化记录", dir.display()))?,
     )?;
+    validate(&dir, platform, &data, false)
+}
+
+fn validate(dir: &Path, platform: Platform, data: &Value, upgrading: bool) -> Result<Manifest> {
     let hook = match platform {
         Platform::Ios => "nsh/build.sh",
         Platform::Android => "nsh/mobile.gradle",
@@ -201,7 +208,11 @@ pub(crate) fn manifest(root: &Path, platform: Platform) -> Result<(Manifest, Str
         "{} 不支持该模板或 native 协议，请核对迁移说明",
         dir.display()
     );
-    let source = fs::read_to_string(dir.join(hook))?;
+    if upgrading {
+        crate::host::no_links(dir, &dir.join(hook))?;
+    }
+    let source =
+        fs::read_to_string(dir.join(hook)).with_context(|| dir.join(hook).display().to_string())?;
     ensure!(
         !source.contains("tools/Cargo.toml") && source.contains("--protocol"),
         "{} 仍使用旧回调",
@@ -230,23 +241,36 @@ pub(crate) fn manifest(root: &Path, platform: Platform) -> Result<(Manifest, Str
                     .all(|c| matches!(c, std::path::Component::Normal(_))),
             "无效的管理文件路径"
         );
-        if hash(&fs::read(dir.join(rel))?) != *sum {
+        let path = dir.join(rel);
+        if upgrading {
+            crate::host::no_links(dir, &path)?;
+        }
+        if hash(&fs::read(&path).with_context(|| path.display().to_string())?) != *sum {
+            ensure!(
+                !upgrading,
+                "{} 已由用户修改，未升级。请备份改动，恢复原受管脚本后重试。迁移说明见 https://github.com/ploytoy-org/nsh-build/blob/main/docs/mobile-host-migration.md",
+                path.display()
+            );
             manifest.capabilities.clear();
             eprintln!("{} 已由用户修改，会保留该文件。", dir.join(rel).display());
         }
     }
-    let original = data["nshVersion"].as_str().context("缺少初始 NSH 版本")?;
-    Ok((manifest, original.into()))
+    Ok(manifest)
 }
 
 pub(crate) fn check(root: &Path, platform: Platform, version: &str) -> Result<String> {
     let dir = root.join("platform").join(platform.name());
-    let (manifest, original) = manifest(root, platform)?;
+    let manifest = manifest(root, platform)?;
+    let original = &manifest.nsh_version;
     if original != version {
-        eprintln!("NSH 已从 {original} 变为 {version}，请核对原生接入脚本。现有工程会保留。");
+        let command = upgrade::command(&std::env::current_dir()?, root, platform);
+        eprintln!(
+            "{} 工程记录的 NSH 为 {original}，当前为 {version}。运行以下命令核对接入脚本并同步版本（可追加 --dry-run 预览）\n  {command}",
+            platform.name()
+        );
     }
     Ok(format!(
-        "{} · 协议 {} · 模板 {} · 初始化时 NSH {}",
+        "{} · 协议 {} · 模板 {} · 工程记录 NSH {}",
         dir.display(),
         manifest.native_protocol,
         manifest.template_version,

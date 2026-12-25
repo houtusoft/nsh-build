@@ -218,7 +218,7 @@ impl HostLayout {
         if let Some(managed) = &self.managed {
             Ok(serde_json::from_slice(&managed.files["nsh/manifest.json"])?)
         } else {
-            Ok(project::manifest(&self.app_root, self.platform)?.0)
+            project::manifest(&self.app_root, self.platform)
         }
     }
 

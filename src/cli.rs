@@ -24,6 +24,13 @@ struct TargetArgs {
 enum Action {
     /// 在空目录初始化移动端工程
     Init { platform: Platform },
+    /// 核对自有工程的接入脚本并同步 NSH 版本，省略平台时检查所有已有工程
+    Upgrade {
+        platform: Option<Platform>,
+        /// 只显示预计变更，不写入文件
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// 运行桌面应用或选择移动设备启动 Debug 并跟随日志。移动端可加 --managed、--verbose、--no-logs
     #[command(alias = "run")]
     Dev(TargetArgs),
@@ -57,6 +64,9 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
     let root = project::resolve_root(&std::env::current_dir()?, args.project_root.as_deref())?;
     match args.action {
         Action::Init { platform } => project::init(&root, platform, &crate::nsh_version()?)?,
+        Action::Upgrade { platform, dry_run } => {
+            project::upgrade(&root, platform, &crate::nsh_version()?, dry_run)?
+        }
         Action::Doctor { target, managed } => {
             doctor::check(&root, target.as_deref(), HostKind::from_managed(managed))?
         }
