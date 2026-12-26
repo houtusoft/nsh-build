@@ -88,6 +88,8 @@ struct MobileOptions {
     no_logs: bool,
     #[arg(long)]
     no_install: bool,
+    #[arg(long)]
+    keep_symbols: bool,
 }
 
 pub fn dev(root: &Path, platform: Platform) -> Result<()> {
@@ -154,8 +156,8 @@ fn build_with_options(
     };
     let _lock = platform_lock(root, platform)?;
     match platform {
-        Platform::Ios => ios::release(root, package, device.as_ref(), options.verbose),
-        Platform::Android => android::release(root, package, device.as_ref(), options.verbose),
+        Platform::Ios => ios::release(root, package, device.as_ref(), options),
+        Platform::Android => android::release(root, package, device.as_ref(), options),
     }
 }
 

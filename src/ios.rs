@@ -126,12 +126,12 @@ fn build_app(
     layout: &HostLayout,
     device: Option<&Device>,
     mode: &str,
-    verbose: bool,
+    options: MobileOptions,
 ) -> Result<PathBuf> {
     if let Some(device) = device.filter(|d| d.simulator) {
         let mut boot = Command::new("xcrun");
         boot.args(["simctl", "bootstatus", &device.id, "-b"]);
-        progress::stream("等待 iOS 模拟器就绪", boot, verbose)?;
+        progress::stream("等待 iOS 模拟器就绪", boot, options.verbose)?;
         // Xcode 27 使用 DeviceHub，模拟器也可以在没有图形会话的环境中运行。
         let developer = output(Command::new("xcode-select").arg("-p"))?;
         let dir = Path::new(&developer);
@@ -154,8 +154,24 @@ fn build_app(
     if device.is_some_and(|d| d.simulator) {
         build.arg("ONLY_ACTIVE_ARCH=YES");
     }
+    if mode == "Release" {
+        // 由 Xcode 先提取 dSYM，再剥离并签名。build 仍输出到原来的 Products 目录。
+        build.args([
+            "DEPLOYMENT_LOCATION=NO",
+            "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym",
+        ]);
+        if options.keep_symbols {
+            build.args(["DEPLOYMENT_POSTPROCESSING=NO", "STRIP_INSTALLED_PRODUCT=NO"]);
+        } else {
+            build.args([
+                "DEPLOYMENT_POSTPROCESSING=YES",
+                "STRIP_INSTALLED_PRODUCT=YES",
+                "STRIP_STYLE=all",
+            ]);
+        }
+    }
     build.arg("build");
-    run_xcode(&format!("Xcode · 构建 {mode}"), build, verbose)?;
+    run_xcode(&format!("Xcode · 构建 {mode}"), build, options.verbose)?;
     app_path(
         layout,
         mode,
@@ -224,7 +240,7 @@ pub(crate) fn dev(
     lock: fs::File,
     _allow_exec: bool,
 ) -> Result<()> {
-    let path = build_app(layout, Some(device), "Debug", options.verbose)?;
+    let path = build_app(layout, Some(device), "Debug", options)?;
     let id = install(layout, &path, device, options.verbose)?;
     let mut launch = Command::new("xcrun");
     if device.simulator {
@@ -320,11 +336,12 @@ pub(crate) fn release(
     root: &Path,
     package: bool,
     device: Option<&Device>,
-    verbose: bool,
+    options: MobileOptions,
 ) -> Result<()> {
+    let verbose = options.verbose;
     let layout = HostLayout::resolve(root, Platform::Ios, HostKind::Owned)?;
     if !package {
-        let path = build_app(&layout, device, "Release", verbose)?;
+        let path = build_app(&layout, device, "Release", options)?;
         println!("已构建 {}", path.display());
         if let Some(device) = device {
             install(&layout, &path, device, verbose)?;

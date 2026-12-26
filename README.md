@@ -99,6 +99,8 @@ IDE 的 Debug 构建默认包含项目配置的 ABI。CLI 使用选中设备的 
 
 - 交互终端执行 `build` 时先选设备，编译后安装到该设备，不自动启动。**Release 可能更新同包名的已安装应用**。开发调试请使用 `dev`。
 - 只编译时运行 `nsh-build build ios --no-install` 或 `nsh-build build android --no-install`。标准输入或输出重定向时，`build` 自动跳过选择和安装。建议 CI 显式加 `--no-install`，即使分配了终端也不会等待输入。
+- 移动端 `build` 默认在最终应用中剥离非必要的原生符号。需要在应用里调试原生代码时使用 `nsh-build build ios --keep-symbols --no-install` 或 `nsh-build build android --keep-symbols --no-install`。这仍然是 Release，Android 的 `libnsh.so` 保留调试信息后 APK 可能增大到原来的十几倍。
+- `--keep-symbols` 只适用于移动端 `build`。Rust 中间库保留调试信息，供 Xcode 提取 dSYM 和 Gradle 输出原生符号。分析发布版本的崩溃时，保存对应版本的独立符号即可。
 - `package` 始终不选设备、不安装。命令会完成构建、导出和符号校验，无需先执行 `build`。
 
 | 命令 | 默认产物 |
@@ -106,9 +108,24 @@ IDE 的 Debug 构建默认包含项目配置的 ABI。CLI 使用选中设备的 
 | `nsh-build build ios` | `target/mobile/ios/Build/Products/Release-<sdk>/Example.app` |
 | `nsh-build build android` | `platform/android/app/build/outputs/apk/release/app-release.apk` |
 | `nsh-build package ios` | `dist/ios/debugging/Example.ipa` 和 `App.xcarchive`，dSYM 位于归档中的 `dSYMs/` |
-| `nsh-build package android` | `dist/android/local/` 中的 `app-release.apk`、`app-release.aab` 和 `native-debug-symbols.zip` |
+| `nsh-build package android` | `dist/android/local/` 中的 `app-release.apk`、每个 ABI 的 `app-<abi>-release.apk`、`app-release.aab` 和 `native-debug-symbols.zip` |
 
 iOS 选择模拟器时 `<sdk>` 为 `iphonesimulator`，真机和纯构建时为 `iphoneos`。
+
+### Android 分发
+
+已有工程先用新版 CLI 运行一次 `nsh-build upgrade android`，再执行 `nsh-build package android`。分包使用工程 Release 的 ABI 配置。默认模板会同时导出以下四个可以独立安装的 APK。普通 `build android` 仍只生成一个通用 APK。
+
+| GitHub Releases 文件 | 适用设备 |
+| --- | --- |
+| `app-release.apk` | 包含工程配置的所有 ABI，适合不清楚设备架构的用户 |
+| `app-arm64-v8a-release.apk` | 目前大多数 Android 手机和平板 |
+| `app-armeabi-v7a-release.apk` | 支持 32 位 ARM 应用的设备 |
+| `app-x86_64-release.apk` | x86_64 设备和相应模拟器 |
+
+每台设备只需下载其中一个 APK。更新应用需保持签名一致并递增版本号。Google Play 使用 `app-release.aab`，商店按设备生成安装包。请单独归档 `native-debug-symbols.zip` 用于崩溃分析。调整 ABI 列表后，发布时只选取本次启用的架构，输出目录里可能保留以前的其他文件。
+
+### 签名
 
 **签名和编译模式分别控制。** 默认本地包适合验收，不能直接用来上架。Android 的本地 Release 包和正式应用共用包名，若设备已安装不同签名的正式应用，请用独立 Debug 版测试，避免卸载或覆盖已有数据。
 

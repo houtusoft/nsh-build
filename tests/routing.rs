@@ -42,6 +42,8 @@ fn reject_override() {
         "build --target linux",
         "dev ios --fps",
         "dev android --no-install",
+        "dev ios --keep-symbols",
+        "package android --keep-symbols",
         "build ios --no-logs",
         "package android --no-install",
         "build gpui",
@@ -366,7 +368,11 @@ fn verbose_includes_full_build_output() {
 #[test]
 fn release_build_supports_headless_and_opt_out_on_both_platforms() {
     for os in ["ios", "android"] {
-        for args in [&[][..], &["--no-install", "--verbose"]] {
+        for args in [
+            &[][..],
+            &["--no-install", "--verbose"],
+            &["--keep-symbols", "--no-install"],
+        ] {
             let out = mobile_cli("build", os, args, false);
             let log = String::from_utf8_lossy(&out.stdout);
             assert!(
@@ -567,6 +573,8 @@ exit 65"#,
 fn managed_route_matrix() {
     for (args, success, expected) in [
         ("dev ios --help", true, "--managed"),
+        ("build android --help", true, "--keep-symbols"),
+        ("build ios --help", true, "--keep-symbols"),
         ("run android --managed --help", true, "--no-logs"),
         ("doctor ios --managed", true, ".nsh/mobile/hosts/ios"),
         (

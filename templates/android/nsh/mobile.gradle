@@ -32,6 +32,21 @@ def bins = roots.findAll { it }.collect { new File(it, 'bin') } + System.getenv(
 def tool = explicit ? new File(explicit) : bins.collect { new File(it, exe) }.find { it.isFile() && it.canExecute() }
 def nativeEnv = ['RUSTUP_TOOLCHAIN': 'nightly', 'PATH': new File(cargoHome, 'bin').path + File.pathSeparator + System.getenv('PATH')]
 
+// package 让 AGP 一次签出通用 APK 和各 ABI 的独立 APK，AAB 仍包含所有架构。
+// AGP 不允许同时配置 splits 和 ndk.abiFilters，先保留 Rust 编译所需的架构。
+def packageAbis = []
+if (providers.gradleProperty('nsh.splitApks').getOrElse('false').toBoolean()) {
+    packageAbis = android.buildTypes.release.ndk.abiFilters.toList()
+    if (packageAbis.empty) throw new GradleException("Release 未配置 Android ABI")
+    android.buildTypes.each { it.ndk.abiFilters.clear() }
+    android.splits.abi {
+        enable true
+        reset()
+        include(*packageAbis)
+        universalApk true
+    }
+}
+
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def variantName = variant.name
     def title = variantName.capitalize()
@@ -42,7 +57,10 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def versionCode = variant.outputs.first().versionCode
     def ndk = androidComponents.sdkComponents.ndkDirectory
     def level = variant.minSdk.apiLevel
-    def abis = android.buildTypes.getByName(variant.buildType).ndk.abiFilters.join(',')
+    def abis = (packageAbis ?: android.buildTypes.getByName(variant.buildType).ndk.abiFilters).join(',')
+    if (mode == 'release' && providers.gradleProperty('nsh.keepSymbols').getOrElse('false').toBoolean()) {
+        variant.packaging.jniLibs.keepDebugSymbols.add('**/libnsh.so')
+    }
     def arguments = {
         if (!tool?.isFile() || !tool.canExecute()) throw new GradleException("找不到 nsh-build，请安装或设置 NSH_BUILD_BIN")
         [tool.absolutePath, '--project-root', repo, 'native', 'android', '--protocol', '2', '--host-root', host.absolutePath,

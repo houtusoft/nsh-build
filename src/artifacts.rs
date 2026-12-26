@@ -38,7 +38,7 @@ fn packed_id(archive: &mut ZipArchive<File>, path: &str, symbols: bool) -> Resul
     elf_id(temp, symbols).with_context(|| format!("读取 {path} 失败"))
 }
 
-pub(crate) fn android(jni: &Path, package: &Path, id: &str) -> Result<()> {
+pub(crate) fn android(jni: &Path, package: &Path, id: &str, split_count: usize) -> Result<()> {
     let open = |name: &str| -> Result<_> { Ok(ZipArchive::new(File::open(package.join(name))?)?) };
     let mut apk = open("app-release.apk")?;
     let mut aab = open("app-release.aab")?;
@@ -69,11 +69,30 @@ pub(crate) fn android(jni: &Path, package: &Path, id: &str) -> Result<()> {
         let from_apk = packed_id(&mut apk, &format!("lib/{lib}"), false)?;
         let from_aab = packed_id(&mut aab, &format!("base/lib/{lib}"), false)?;
         let debug = packed_id(&mut symbols, &format!("{lib}.dbg"), true)?;
-        check_ids(&abi, &[&source, &from_apk, &from_aab, &debug])?;
+        let mut single = open(&format!("app-{abi}-release.apk"))
+            .with_context(|| format!("缺少或无法读取 {abi} 独立 APK"))?;
+        let metadata: Value = serde_json::from_reader(single.by_name("assets/nsh/app.json")?)?;
+        ensure!(
+            metadata["id"] == id && single.by_name("classes.dex")?.size() > 0,
+            "{abi} APK 身份或 DEX 异常"
+        );
+        for name in single.file_names() {
+            if let Some(path) = name?.strip_prefix("lib/") {
+                ensure!(
+                    path.split('/').next() == Some(abi.as_str()),
+                    "{abi} APK 混入其他架构"
+                );
+            }
+        }
+        let from_single = packed_id(&mut single, &format!("lib/{lib}"), false)?;
+        check_ids(&abi, &[&source, &from_apk, &from_single, &from_aab, &debug])?;
         crate::progress::line(format!("  {abi} · Build ID 一致").as_bytes(), true)?;
         count += 1;
     }
-    ensure!(count > 0, "没有可验证的 Android 原生库");
+    ensure!(
+        count > 0 && count == split_count,
+        "Android 分架构 APK 数量与原生库不匹配"
+    );
     Ok(())
 }
 

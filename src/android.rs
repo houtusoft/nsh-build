@@ -53,30 +53,70 @@ fn gradle(layout: &HostLayout) -> Result<Command> {
     Ok(cmd)
 }
 
-fn apk(layout: &HostLayout, mode: &str) -> Result<(PathBuf, String)> {
-    let dir = layout.android_outputs().join("apk").join(mode);
-    if layout.kind == HostKind::Managed {
-        host::no_links(&layout.app_root, &dir.join("output-metadata.json"))?;
-    }
-    let meta: Value = serde_json::from_slice(&fs::read(dir.join("output-metadata.json"))?)?;
-    let app_id = meta["applicationId"].as_str().context("APK 缺少应用 ID")?;
+struct Apks {
+    universal: PathBuf,
+    by_abi: std::collections::BTreeMap<String, PathBuf>,
+    id: String,
+}
+
+fn read_apks(dir: &Path, meta: &Value, split: bool) -> Result<Apks> {
+    let id = meta["applicationId"]
+        .as_str()
+        .context("APK 缺少应用 ID")?
+        .into();
     let files = meta["elements"].as_array().context("缺少 APK 产物")?;
-    ensure!(
-        files.len() == 1,
-        "请选择单个通用 APK，当前生成了 {} 个产物",
-        files.len()
-    );
-    let name = files[0]["outputFile"].as_str().context("APK 缺少文件名")?;
-    ensure!(
-        Path::new(name).file_name() == Some(name.as_ref()) && name.ends_with(".apk"),
-        "无效的 APK 文件名"
-    );
-    let file = dir.join(name);
-    if layout.kind == HostKind::Managed {
-        host::no_links(&layout.app_root, &file)?;
+    let mut universal = None;
+    let mut by_abi = std::collections::BTreeMap::new();
+    for file in files {
+        let name = file["outputFile"].as_str().context("APK 缺少文件名")?;
+        ensure!(
+            Path::new(name).file_name() == Some(name.as_ref()) && name.ends_with(".apk"),
+            "无效的 APK 文件名"
+        );
+        let path = dir.join(name);
+        let filters = match file.get("filters") {
+            None if !split && files.len() == 1 => &[][..],
+            Some(Value::Array(items)) => items.as_slice(),
+            _ => anyhow::bail!("APK 缺少有效的过滤条件"),
+        };
+        match filters {
+            [] => ensure!(universal.replace(path).is_none(), "存在多个通用 APK"),
+            [filter] if split && filter["filterType"] == "ABI" => {
+                let abi = filter["value"].as_str().context("缺少 APK 架构")?;
+                nsh::abi(abi)?;
+                ensure!(
+                    by_abi.insert(abi.to_owned(), path).is_none(),
+                    "重复的 {abi} APK"
+                );
+            }
+            _ => anyhow::bail!("不支持的 APK 分包条件 {filters:?}"),
+        }
     }
-    ensure!(file.is_file(), "{} 不存在", file.display());
-    Ok((file, app_id.into()))
+    ensure!(
+        !split || !by_abi.is_empty(),
+        "缺少分架构 APK，请运行 nsh-build upgrade android 更新接入脚本"
+    );
+    Ok(Apks {
+        universal: universal.context("缺少通用 APK")?,
+        by_abi,
+        id,
+    })
+}
+
+fn apks(layout: &HostLayout, mode: &str, split: bool) -> Result<Apks> {
+    let dir = layout.android_outputs().join("apk").join(mode);
+    let metadata = dir.join("output-metadata.json");
+    if layout.kind == HostKind::Managed {
+        host::no_links(&layout.app_root, &metadata)?;
+    }
+    let files = read_apks(&dir, &serde_json::from_slice(&fs::read(metadata)?)?, split)?;
+    for file in std::iter::once(&files.universal).chain(files.by_abi.values()) {
+        if layout.kind == HostKind::Managed {
+            host::no_links(&layout.app_root, file)?;
+        }
+        ensure!(file.is_file(), "{} 不存在", file.display());
+    }
+    Ok(files)
 }
 
 fn install(device: &Device, file: &Path, id: &str, verbose: bool) -> Result<()> {
@@ -150,7 +190,11 @@ fn build_debug(layout: &HostLayout, abi: &str, verbose: bool) -> Result<(PathBuf
         .arg(":app:assembleDebug")
         .arg(format!("-Pnsh.devAbi={abi}"));
     progress::stream(&format!("Gradle · 构建 Debug ({abi})"), build, verbose)?;
-    let (file, id) = apk(layout, "debug")?;
+    let Apks {
+        universal: file,
+        id,
+        ..
+    } = apks(layout, "debug", false)?;
     if layout.kind == HostKind::Managed {
         // Gradle 输出清单可能仍指向上一次构建的 APK，安装前再直接检查包内 Manifest。
         let badging = output(aapt2().args(["dump", "badging"]).arg(&file))
@@ -275,8 +319,9 @@ pub(crate) fn release(
     root: &Path,
     package: bool,
     device: Option<&Device>,
-    verbose: bool,
+    options: MobileOptions,
 ) -> Result<()> {
+    let verbose = options.verbose;
     let local = env::var("NSH_ANDROID_KEYSTORE")
         .unwrap_or_default()
         .trim()
@@ -290,6 +335,20 @@ pub(crate) fn release(
     }
     let layout = HostLayout::resolve(root, Platform::Android, HostKind::Owned)?;
     let mut cmd = gradle(&layout)?;
+    if package || options.keep_symbols {
+        let script = fs::read_to_string(layout.project_dir().join("nsh/mobile.gradle"))?;
+        let flag = if package {
+            "nsh.splitApks"
+        } else {
+            "nsh.keepSymbols"
+        };
+        ensure!(
+            script.contains(flag),
+            "当前接入脚本不支持 {flag}，请执行 {}",
+            crate::project::upgrade_command(&env::current_dir()?, root, Platform::Android)
+        );
+        cmd.arg(format!("-P{flag}=true"));
+    }
     cmd.arg(":app:assembleRelease");
     if package {
         cmd.arg(":app:bundleRelease");
@@ -303,7 +362,11 @@ pub(crate) fn release(
         cmd,
         verbose,
     )?;
-    let (file, id) = apk(&layout, "release")?;
+    let Apks {
+        universal: file,
+        id,
+        by_abi,
+    } = apks(&layout, "release", package)?;
     println!("已构建 {id} · {}", file.display());
     if let Some(device) = device {
         install(device, &file, &id, verbose)?;
@@ -317,16 +380,23 @@ pub(crate) fn release(
         fs::create_dir_all(&dest)?;
         let stage = tempfile::tempdir_in(&dest)?;
         fs::copy(file, stage.path().join("app-release.apk"))?;
+        for (abi, path) in &by_abi {
+            fs::copy(path, stage.path().join(format!("app-{abi}-release.apk")))?;
+        }
         fs::copy(bundle, stage.path().join("app-release.aab"))?;
         let symbols = outputs.join("native-debug-symbols/release/native-debug-symbols.zip");
         fs::copy(&symbols, stage.path().join("native-debug-symbols.zip"))
             .with_context(|| format!("缺少原生符号 {}", symbols.display()))?;
         let jni = root.join("platform/android/app/build/generated/nsh/release/jniLibs");
         progress::phase("校验 APK、AAB 和原生调试符号", || {
-            crate::artifacts::android(&jni, stage.path(), &id)
+            crate::artifacts::android(&jni, stage.path(), &id, by_abi.len())
         })?;
         crate::publish(stage.path(), &dest)?;
-        println!("APK、AAB 和调试符号已导出至 {}", dest.display());
+        println!(
+            "通用 APK、{} 个分架构 APK、AAB 和调试符号已导出至 {}",
+            by_abi.len(),
+            dest.display()
+        );
     }
     Ok(())
 }
@@ -343,4 +413,43 @@ fn managed_android_debug() -> Result<()> {
     println!("{id} · {}", apk.display());
     ensure!(!app.join("platform/android").exists(), "不应生成自有工程");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn apk_filters_identify_outputs_independently_of_order_and_name() {
+        let dir = Path::new("out");
+        let meta = json!({"applicationId":"test", "elements":[
+            {"outputFile":"one.apk","filters":[{"filterType":"ABI","value":"arm64-v8a"}]},
+            {"outputFile":"all.apk","filters":[]},
+            {"outputFile":"two.apk","filters":[{"filterType":"ABI","value":"x86_64"}]}
+        ]});
+        let apks = read_apks(dir, &meta, true).unwrap();
+        assert_eq!(apks.universal, dir.join("all.apk"));
+        assert_eq!(apks.by_abi["arm64-v8a"], dir.join("one.apk"));
+        assert_eq!(apks.by_abi["x86_64"], dir.join("two.apk"));
+        assert!(read_apks(dir, &meta, false).is_err());
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_apks_are_not_exported() {
+        let all = json!({"outputFile":"all.apk","filters":[]});
+        let arm =
+            json!({"outputFile":"one.apk","filters":[{"filterType":"ABI","value":"arm64-v8a"}]});
+        for files in [
+            json!([all]),
+            json!([arm]),
+            json!([all, arm, arm]),
+            json!([all, all, arm]),
+            json!([all, arm, {"outputFile":"../bad.apk","filters":[]}]),
+            json!([all, arm, {"outputFile":"other.apk","filters":[{"filterType":"DENSITY","value":"mdpi"}]}]),
+        ] {
+            let meta = json!({"applicationId":"test", "elements":files});
+            assert!(read_apks(Path::new("out"), &meta, true).is_err(), "{meta}");
+        }
+    }
 }

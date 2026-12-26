@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn command(cwd: &Path, root: &Path, platform: Platform) -> String {
+pub(crate) fn command(cwd: &Path, root: &Path, platform: Platform) -> String {
     let relative = root.strip_prefix(cwd).unwrap_or(root);
     let os = platform.name();
     if relative.as_os_str().is_empty() {

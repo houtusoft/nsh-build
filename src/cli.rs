@@ -34,7 +34,7 @@ enum Action {
     /// 运行桌面应用或选择移动设备启动 Debug 并跟随日志。移动端可加 --managed、--verbose、--no-logs
     #[command(alias = "run")]
     Dev(TargetArgs),
-    /// 构建 Release 应用。移动端在交互终端选择设备并安装，可加 --no-install、--verbose
+    /// 构建 Release 应用。移动端在交互终端选择设备并安装，可加 --no-install、--keep-symbols、--verbose
     Build(TargetArgs),
     /// 导出安装包和调试符号。移动端无需设备，可加 --verbose
     Package(TargetArgs),
@@ -112,8 +112,8 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                             "  --managed  仅在缓存中生成 Debug 宿主，要求目标平台无自有工程\n  --no-logs  启动后退出，不跟随应用日志",
                         ),
                         "build" => (
-                            " [--no-install]",
-                            "  --no-install  仅构建 Release，不选设备和安装。非交互环境默认启用",
+                            " [--no-install] [--keep-symbols]",
+                            "  --no-install  仅构建 Release，不选设备和安装。非交互环境默认启用\n  --keep-symbols  在 Release 应用中保留原生符号，仅供调试",
                         ),
                         _ => ("", "  导出 Release 安装包和调试符号，不选择设备"),
                     };
@@ -131,6 +131,10 @@ fn run_inner(allow_exec: bool) -> Result<ExitCode> {
                     std::iter::once(OsString::from(format!("nsh-build {verb} {}", os.name())))
                         .chain(rest.iter().cloned()),
                 )?;
+                ensure!(
+                    !opts.keep_symbols || verb == "build",
+                    "--keep-symbols 仅用于 build"
+                );
                 ensure!(!opts.no_logs || verb == "dev", "--no-logs 仅用于 dev");
                 ensure!(
                     !opts.no_install || verb == "build",

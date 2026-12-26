@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
-pub(crate) use upgrade::upgrade;
+pub(crate) use upgrade::{command as upgrade_command, upgrade};
 
 pub(crate) const TEMPLATE: u32 = 3;
 pub(crate) const PROTOCOL: u32 = 2;
