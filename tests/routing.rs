@@ -37,6 +37,74 @@ fn desktop_target_matrix() {
     }
 }
 #[test]
+fn desktop_announces_target_without_echoing_forwarded_arguments() {
+    for (args, action, target) in [
+        ("dev", "run", std::env::consts::OS),
+        ("build win", "package", "windows"),
+        ("package linux", "package", "linux"),
+    ] {
+        let (_t, mut cli) = fixture();
+        let out = cli
+            .args(args.split_whitespace())
+            .args(["--", "--verbose", "--name", "private-value"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            log.contains(&format!("nsh {action}")) && log.contains(target),
+            "{log:?}"
+        );
+        assert!(!log.contains("private-value") && !log.contains('\x1b'));
+        assert!(out.stdout.ends_with(b"--verbose --name private-value "));
+        assert_eq!(out.status.code(), Some(37));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn desktop_waits_only_until_first_terminal_output() {
+    use std::{fs::File, io::Read};
+    let (t, mut cli) = fixture();
+    fs::write(
+        t.path().join("nsh"),
+        r#"#!/bin/sh
+test -t 2 || exit 1
+sleep 4
+printf '\r\033[32mBuilding\033[0m' >&2
+sleep 1
+printf 'result'
+exit 37
+"#,
+    )
+    .unwrap();
+    let tty = nix::pty::openpty(None, None).unwrap();
+    let out = cli
+        .arg("dev")
+        .env("TERM", "xterm")
+        .stderr(tty.slave)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(37));
+    assert_eq!(out.stdout, b"result");
+    // 保留 cli 的写端，避免 macOS 关闭终端时丢弃还没读出的末尾字节。
+    let mut reader = File::from(tty.master);
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    fcntl(&reader, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+    let mut buf = Vec::new();
+    let error = reader.read_to_end(&mut buf).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    let log = String::from_utf8(buf).unwrap();
+    assert!(
+        log.starts_with("› nsh run") && log.contains("3s"),
+        "{log:?}"
+    );
+    assert!(
+        log.ends_with("\r\x1b[2K\r\x1b[32mBuilding\x1b[0m"),
+        "{log:?}"
+    );
+}
+
+#[test]
 fn reject_override() {
     for args in [
         "build --target linux",
@@ -205,6 +273,7 @@ fn no_platform_forwards_explicit_help() {
     let o = cli.args(["dev", "--", "--help"]).output().unwrap();
     assert_eq!(o.status.code(), Some(37), "{o:?}");
     assert_eq!(o.stdout, b"run --help ");
+    assert!(o.stderr.is_empty());
 }
 
 // 仅替换外部 SDK，实际运行 CLI、选择设备、读取产物并检查终端输出和退出状态。

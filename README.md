@@ -16,6 +16,8 @@ cargo +nightly install --locked --git https://github.com/ploytoy-org/nsh-build.g
 
 `nsh-build dev` 在本机转发 `nsh run`（支持 `macos`、`windows`、`linux`、`gpui` 及 `mac`/`win` 简写）。`run` 是 `dev` 的别名。桌面 `build` 与 `package` 都直接转发 `nsh package --target <平台>`（含 macOS 签名参数在内的默认行为均跟随当前 NSH CLI，例如 `nsh-build package macos -- --sign -` 或 `nsh-build package linux -- --format deb`）。移动端使用下方独立工程。
 
+桌面命令启动时会在标准错误流显示转发的命令和平台。在 macOS 和 Linux 交互终端中，如果官方 CLI 在 3 秒内没有输出进度，会显示等待秒数，收到第一段标准错误输出后自动清除计时。Windows、重定向日志或无法创建伪终端时只加启动提示。可追加 `--verbose` 查看编译日志，依赖解析期间仍可能没有详细输出。
+
 新建工程使用模板 3、native 协议 2。模板 2、协议 1 仍可构建无需新增原生字段的应用。CLI 通过 `NSH_BUILD_BIN` 让 Xcode 与 Gradle 回调当前工具。IDE 直接构建时可用 NSH_BUILD_BIN 指定绝对路径，否则按 Cargo 安装位置和 PATH 查找。移动端适配以 NSH 的 Rust standalone 工程为准。
 
 ## 开始开发
