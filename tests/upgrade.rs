@@ -197,3 +197,87 @@ fn doctor_hint_runs_from_both_repository_and_app_directory() {
         assert!(String::from_utf8_lossy(&result.stdout).contains("0.10.1 → 0.11.0"));
     }
 }
+
+#[test]
+fn android_back_migrates_without_version_change_and_preserves_custom_xml() {
+    let temp = setup(&["android"]);
+    let root = temp.path();
+    let dir = root.join("examples/gallery/platform/android");
+    let path = dir.join("app/src/main/AndroidManifest.xml");
+    let index = dir.join("nsh/manifest.json");
+    let field = r#"android:enableOnBackInvokedCallback="true""#;
+    let original = fs::read_to_string(&path).unwrap();
+    assert!(original.contains(field));
+    run(root, &["upgrade", "android"], true);
+    let record = fs::read(&index).unwrap();
+    let custom = original
+        .replace(&format!(" {field}"), "")
+        .replace(
+            "@android:style/Theme.Material.Light.NoActionBar",
+            "@style/NshLaunch",
+        )
+        .replace(
+            "<application ",
+            "<other:application xmlns:other='urn:test'/>\n    <!-- <application android:enableOnBackInvokedCallback='false'> -->\n    <application ",
+        )
+        .replace("android:", "a:")
+        .replace("xmlns:android=", "xmlns:a=")
+        .replace('\n', "\r\n");
+    fs::write(&path, &custom).unwrap();
+    let preview = run(root, &["upgrade", "android", "--dry-run"], true);
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("enableOnBackInvokedCallback"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    let result = run(root, &["upgrade"], true);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("已更新 1 个文件"));
+    let expected = custom.replace(
+        "<application a:label",
+        r#"<application a:enableOnBackInvokedCallback="true" a:label"#,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(fs::read(&index).unwrap(), record);
+    let repeat = run(root, &["upgrade"], true);
+    assert!(String::from_utf8_lossy(&repeat.stdout).contains("无需更新"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+}
+
+#[test]
+fn android_back_respects_explicit_choices_and_custom_hosts() {
+    let temp = setup(&["android"]);
+    let root = temp.path();
+    let path = root.join("examples/gallery/platform/android/app/src/main/AndroidManifest.xml");
+    let xml = fs::read_to_string(&path).unwrap();
+    let field = r#"android:enableOnBackInvokedCallback="true""#;
+    for custom in [
+        xml.replace(field, "android:enableOnBackInvokedCallback='false'"),
+        xml.replace(
+            field,
+            r#"android:enableOnBackInvokedCallback="${predictiveBack}""#,
+        ),
+        xml.replace(field, "")
+            .replace("com.longbridge.nsh.AppActivity", ".MyActivity"),
+    ] {
+        fs::write(&path, &custom).unwrap();
+        run(root, &["upgrade"], true);
+        assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    }
+}
+
+#[test]
+fn invalid_android_manifest_blocks_upgrade_before_any_write() {
+    let temp = setup(&["ios", "android"]);
+    let root = temp.path();
+    let dir = root.join("examples/gallery/platform");
+    let ios = dir.join("ios/nsh/manifest.json");
+    let before = fs::read(&ios).unwrap();
+    let path = dir.join("android/app/src/main/AndroidManifest.xml");
+    fs::write(&path, "<manifest>").unwrap();
+    let result = run(root, &["upgrade"], false);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("AndroidManifest.xml"));
+    assert_eq!(fs::read(&ios).unwrap(), before);
+    let outside = root.join("other.xml");
+    fs::rename(&path, &outside).unwrap();
+    symlink(&outside, &path).unwrap();
+    let result = run(root, &["upgrade"], false);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("符号链接"));
+    assert_eq!(fs::read(ios).unwrap(), before);
+}

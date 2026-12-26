@@ -24,7 +24,7 @@ struct TargetArgs {
 enum Action {
     /// 在空目录初始化移动端工程
     Init { platform: Platform },
-    /// 核对自有工程的接入脚本并同步 NSH 版本，省略平台时检查所有已有工程
+    /// 升级自有工程的接入脚本、Android 返回配置和 NSH 版本记录，省略平台时检查所有已有工程
     Upgrade {
         platform: Option<Platform>,
         /// 只显示预计变更，不写入文件

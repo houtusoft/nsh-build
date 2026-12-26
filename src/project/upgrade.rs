@@ -1,4 +1,4 @@
-//! 只更新已登记的接入脚本和版本记录。跨协议迁移还需要核对 IDE 工程。
+//! 更新接入脚本、版本记录及 Android 返回配置。跨协议迁移还需要核对 IDE 工程。
 use super::{TEMPLATE, hash, read_config, render, validate};
 use crate::{Platform, host::no_links, platform_lock};
 use anyhow::{Context, Result, ensure};
@@ -58,6 +58,51 @@ impl Change {
     }
 }
 
+// 源清单由用户维护。只在 NSH 标准宿主中补缺省值，按 XML 节点位置插入，保留其余字节。
+fn plan_android_back(root: &Path, dir: &Path, changes: &mut Vec<Change>) -> Result<()> {
+    const ANDROID: &str = "http://schemas.android.com/apk/res/android";
+    const BACK: &str = "enableOnBackInvokedCallback";
+    let path = dir.join("app/src/main/AndroidManifest.xml");
+    no_links(root, &path)?;
+    if !path.try_exists()? {
+        println!("android · 未找到 {}，跳过返回配置", path.display());
+        return Ok(());
+    }
+    let before = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
+    let xml = roxmltree::Document::parse(&before)
+        .with_context(|| format!("无法解析 {}", path.display()))?;
+    let Some(app) = xml
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("application") && n.tag_name().namespace().is_none())
+    else {
+        println!("android · 清单缺少 application，跳过返回配置");
+        return Ok(());
+    };
+    if app.has_attribute((ANDROID, BACK)) {
+        return Ok(());
+    }
+    let standard_host = app.children().any(|node| {
+        node.has_tag_name("activity")
+            && node.tag_name().namespace().is_none()
+            && node.attribute((ANDROID, "name")) == Some("com.longbridge.nsh.AppActivity")
+    });
+    let Some(prefix) = app.lookup_prefix(ANDROID).filter(|_| standard_host) else {
+        println!("android · 自定义宿主或命名空间，请手动核对 android:{BACK}");
+        return Ok(());
+    };
+    let offset = app.range().start + "<application".len();
+    let mut after = before.clone();
+    after.insert_str(offset, &format!(r#" {prefix}:{BACK}="true""#));
+    println!("android · AndroidManifest.xml 补充 {prefix}:{BACK}=\"true\"");
+    changes.push(Change {
+        path,
+        before: before.into_bytes(),
+        after: after.into_bytes(),
+    });
+    Ok(())
+}
+
 fn plan(root: &Path, platform: Platform, version: &str, changes: &mut Vec<Change>) -> Result<()> {
     let os = platform.name();
     let dir = root.join("platform").join(os);
@@ -98,8 +143,14 @@ fn plan(root: &Path, platform: Platform, version: &str, changes: &mut Vec<Change
     } else {
         println!("{os} · 保留模板 2 和协议 1，迁移步骤见 docs/mobile-host-migration.md");
     }
-    if changes.len() == start && old == version {
-        println!("{os} · NSH {version}，无需更新");
+    let scripts_changed = changes.len() != start;
+    if platform == Platform::Android {
+        plan_android_back(root, &dir, changes)?;
+    }
+    if !scripts_changed && old == version {
+        if changes.len() == start {
+            println!("{os} · NSH {version}，无需更新");
+        }
         return Ok(());
     }
     if changes.len() == start {

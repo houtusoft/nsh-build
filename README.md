@@ -131,9 +131,10 @@ nsh-build doctor
 ~~~
 
 - `upgrade` 默认核对已有的 iOS 和 Android 自有工程。只处理一个平台可用 `upgrade android` 或 `upgrade ios`。托管 Debug 缓存无需升级。
-- 命令检查协议和脚本摘要。当前模板的受管脚本有更新时，会同步脚本和摘要。脚本一致时只更新 `platform/<平台>/nsh/manifest.json` 的 `nshVersion`。重复执行无变化，日常构建和 doctor 只提示版本差异。
+- 命令检查协议和脚本摘要。当前模板的受管脚本有更新时，会同步脚本和摘要。NSH 版本变化时会更新 `platform/<平台>/nsh/manifest.json` 的 `nshVersion`。重复执行无变化，日常构建和 doctor 只提示版本差异。
 - 任一所选工程有本地脚本改动时，预检失败并保留所有工程。请先备份并核对差异，将自定义逻辑移到应用工程，恢复原受管脚本后重试。工具不改签名、业务源码、应用版本或 Cargo 依赖。
-- 模板 2 只同步 NSH 版本，保留协议 1。跨模板升级需按[自有工程迁移说明](docs/mobile-host-migration.md)核对 IDE 设置。升级后请分别验证实际构建。
+- Android 新工程默认启用预测性返回。已有工程即使 NSH 版本未变，也可以运行 `nsh-build upgrade android --dry-run` 预览，再运行 `nsh-build upgrade android`。对于声明了 `com.longbridge.nsh.AppActivity` 的标准宿主，升级仅在主清单的 `<application>` 缺少该属性时补上 `android:enableOnBackInvokedCallback="true"`，保留显式值、占位符和 Activity 单独配置。自定义宿主请[手动核对返回处理](docs/mobile-host-migration.md#android-预测性返回)。
+- 模板 2 同步 NSH 版本与 Android 返回配置，保留协议 1 和原接入脚本。跨模板升级需按[自有工程迁移说明](docs/mobile-host-migration.md)核对 IDE 设置。升级后请分别验证实际构建。
 
 ## 实现边界
 

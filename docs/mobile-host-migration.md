@@ -22,6 +22,12 @@ nsh-build doctor ios
 
 之后使用 `nsh-build dev ios`。无需复制缓存。缓存宿主位于 `.nsh/mobile/hosts/<os>/<key>`，iOS 的 DerivedData 位于 `target/mobile/managed/ios/<key>`。模板、应用身份、路径或工具输入变化会生成新键。若工具提示缓存损坏，先停止正在使用它的构建，核对提示路径并移走需保留的内容，再把有问题的那一代目录移出缓存。下一次选择设备后会重新生成。请勿手改 `owner.json` 或把自有工程移入缓存。
 
+## Android 预测性返回
+
+在应用根运行 `nsh-build upgrade android --dry-run` 预览，再运行 `nsh-build upgrade android`。无需重新初始化。标准宿主在 `platform/android/app/src/main/AndroidManifest.xml` 的 `<application>` 上启用 `android:enableOnBackInvokedCallback="true"`，需要 compileSdk 33 或更高。升级保留显式值，若用占位符或按构建类型覆盖，请检查合并后的清单。
+
+Android 12 及以下继续走原按键路径。Android 13 起，系统可以把返回手势直接交给新回调。仅依赖旧版 `onBackPressed()` 或 `KEYCODE_BACK` 的自定义 Activity 可能收不到手势，请先接入 AndroidX 的 `OnBackPressedDispatcher` 或平台 `OnBackInvokedDispatcher`。Android 14 起 NSH 0.11 可在手势期间预览页面和弹层动画。升级后检查取消侧滑、逐层返回、键盘收起以及在首页返回桌面。
+
 ## 升级自有工程到模板 3、协议 2
 
 在应用根生成独立参考副本，避免覆盖自有工程。以下示例用于 macOS 或 Linux，可以只执行所需平台的初始化。
