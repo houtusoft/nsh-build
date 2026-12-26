@@ -133,6 +133,7 @@ pub(crate) fn render(config: &Config, platform: Platform, version: &str) -> Resu
     Ok(files)
 }
 
+#[cfg(unix)]
 pub(crate) fn executable(rel: &str) -> bool {
     rel.ends_with(".sh") || rel == "gradlew"
 }
